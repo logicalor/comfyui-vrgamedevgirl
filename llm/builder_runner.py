@@ -1243,25 +1243,32 @@ def _clear_comfy_model_memory():
 
 
 def _clear_builder_memory_direct():
-    from .cache import _clear_vrgdg_llm_caches
+    """Request worker-owned ComfyUI cleanup instead of unloading native models on this HTTP worker thread."""
+    from ..core.system_routes import _request_memory_cleanup
 
-    comfy_result = _clear_comfy_model_memory()
-    llm_result = _clear_vrgdg_llm_caches(clear_cuda_cache=True, clear_hf_pipeline_cache=False)
-    gc.collect()
-    cleanup_calls = ", ".join(comfy_result.get("comfy_cleanup_calls") or []) or "none"
-    cleanup_errors = "; ".join(comfy_result.get("comfy_cleanup_errors") or [])
+    request_result = _request_memory_cleanup()
+    if not request_result.get("ok"):
+        raise RuntimeError(request_result.get("error") or "ComfyUI cleanup could not be requested.")
+
+    gguf_unloaded = int(request_result.get("gguf_models_unloaded") or 0)
     return {
         "message": (
-            "Memory cleanup finished.\n"
-            f"Comfy cleanup calls: {cleanup_calls}\n"
-            f"Comfy loaded models: {comfy_result.get('comfy_loaded_before')} -> {comfy_result.get('comfy_loaded_after')}\n"
-            f"GGUF models unloaded: {llm_result.get('gguf_models_unloaded', 0)}\n"
-            f"HF pipelines unloaded: {llm_result.get('hf_pipelines_unloaded', 0)}\n"
-            f"CUDA cache cleared: {bool(llm_result.get('cuda_cache_cleared') or comfy_result.get('torch_cuda_cache_cleared'))}"
-            + (f"\nCleanup warnings: {cleanup_errors}" if cleanup_errors else "")
+            "Memory cleanup requested.\n"
+            "ComfyUI's execution worker will unload models, reset execution caches, and clear device caches.\n"
+            f"GGUF models unloaded: {gguf_unloaded}\n"
+            "HF pipelines unloaded: 0\n"
+            "CUDA cache cleanup: requested for the execution worker"
         ),
-        **comfy_result,
-        **llm_result,
+        "comfy_loaded_before": None,
+        "comfy_loaded_after": None,
+        "comfy_cleanup_calls": ["queue_unload_models_requested", "queue_free_memory_requested"],
+        "comfy_cleanup_errors": [],
+        "torch_cuda_cache_cleared": False,
+        "gguf_models_unloaded": gguf_unloaded,
+        "hf_pipelines_unloaded": 0,
+        "cuda_cache_cleared": False,
+        "cleanup_id": request_result.get("cleanup_id"),
+        "status": "requested",
     }
 
 
