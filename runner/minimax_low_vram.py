@@ -1,0 +1,68 @@
+"""Optional whole-frame learned H3 two-pass refinement graph."""
+
+
+def apply_low_vram_h3(prompt, model_name, scale, shift_video=12.0, shift_audio=3.0):
+    """Rewrite a fully configured, latent-save-patched reference-to-video graph.
+
+    The legacy replacement node identifies the first-pass save source; use its
+    already-patched input so Builder's continuation artifacts remain ordered.
+    """
+    required = {"125", "128", "136", "185", "189", "192", "193", "194", "211", "122"}
+    missing = sorted(required.difference(prompt))
+    if missing:
+        raise ValueError("Low-VRAM H3 graph is missing Builder nodes: " + ", ".join(missing))
+    source = list(prompt["189"]["inputs"]["original_av_latent"])
+    model = list(prompt["193"]["inputs"]["model"])
+    conditioning = list(prompt["193"]["inputs"]["conditioning"])
+    sampler = prompt["194"]["inputs"]
+    sigmas = list(sampler["sigmas"])
+    noise = list(sampler["noise"])
+
+    def add(kind, inputs, title):
+        node_id = 9600
+        while str(node_id) in prompt:
+            node_id += 1
+        key = str(node_id)
+        prompt[key] = {"class_type": kind, "inputs": inputs, "_meta": {"title": title}}
+        return [key, 0]
+
+    up = add("MiniMaxH3LearnedLatentUpscaleT8Advanced", {
+        "av_latent": source, "model_name": model_name, "size_mode": "scale_by",
+        "scale_by": scale, "target_megapixels": 0.589824, "target_width": 1024,
+        "target_height": 576, "aspect_policy": "preserve_source", "max_anisotropy": 1.05,
+        "precision": "bf16", "release_policy": "offload_after",
+    }, "Low-VRAM H3 - Learned 3D upscale")
+    split = add("MiniMaxH3AVLatentSeparateT8", {"av_latent": up}, "Low-VRAM H3 - Separate AV")
+    cond = add("MiniMaxH3ConditioningUpscale", {
+        "conditioning": conditioning, "scale_by": scale, "upscale_method": "bilinear",
+    }, "Low-VRAM H3 - Upscale conditioning")
+    video = add("MiniMaxH3AddNoise", {
+        "model": model, "noise": noise, "sigmas": sigmas, "latent_image": split,
+    }, "Low-VRAM H3 - Video noise")
+    audio_sigmas = add("MiniMaxH3ShiftSigmas", {
+        "sigmas": sigmas, "shift_video": shift_video, "shift_audio": shift_audio,
+    }, "Low-VRAM H3 - Audio sigmas")
+    audio = add("MiniMaxH3AddNoise", {
+        "model": model, "noise": noise, "sigmas": audio_sigmas, "latent_image": [split[0], 1],
+    }, "Low-VRAM H3 - Audio noise")
+    joined = add("LTXVConcatAVLatent", {"video_latent": video, "audio_latent": audio}, "Low-VRAM H3 - Join AV")
+    disable = add("DisableNoise", {}, "Low-VRAM H3 - Noise already applied")
+    prompt["193"]["inputs"]["conditioning"] = cond
+    sampler["noise"] = disable
+    sampler["latent_image"] = joined
+    prompt["128"]["inputs"]["device"] = "cpu"
+
+    # The final save's source, if present, must remain the refined latent.
+    for node in prompt.values():
+        if node.get("class_type") == "VRGDG_MiniMaxH3SaveLatent" and node.get("inputs", {}).get("latent") == ["194", 0]:
+            cleanup = add("VRAMCleanup", {"offload_model": True, "offload_cache": True, "anything": ["194", 0]}, "Low-VRAM H3 - Before final decode")
+            node["inputs"]["latent"] = cleanup
+            break
+    else:
+        if prompt["122"]["inputs"].get("samples") != ["194", 0]:
+            raise ValueError("Low-VRAM H3 could not locate the refined latent before final decode")
+        cleanup = add("VRAMCleanup", {"offload_model": True, "offload_cache": True, "anything": ["194", 0]}, "Low-VRAM H3 - Before final decode")
+        prompt["122"]["inputs"]["samples"] = cleanup
+    for node_id in ("181", "182", "188", "189"):
+        prompt.pop(node_id, None)
+    return {"upscaler": up[0], "cleanup": cleanup[0], "text_encoder_device": "cpu"}
