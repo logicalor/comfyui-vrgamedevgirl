@@ -426,6 +426,7 @@ export function buildMiniMaxPanel({
     return { prefix, steps, denoise, sampler, scheduler, seed, section };
   });
   const miniMaxTwoPassLatentScale = makeInput(String(DEFAULT_MINIMAX_H3_SETTINGS.two_pass_latent_upscale_scale), "number");
+  const miniMaxTwoPassLowVramH3 = makeCheckbox("Use experimental low-VRAM H3 refinement", false);
   miniMaxTwoPassLatentScale.min = "1";
   miniMaxTwoPassLatentScale.max = "8";
   miniMaxTwoPassLatentScale.step = "0.1";
@@ -478,6 +479,9 @@ export function buildMiniMaxPanel({
   const miniMaxTwoPassSpeedNote = document.createElement("div");
   miniMaxTwoPassSpeedNote.textContent = "The selected Turbo LoRA is applied ONLY to pass 2 and makes the refinement pass MUCH faster. TE-Speed is separate optional acceleration for the model path; uncheck it to bypass the OSS speed node completely.";
   miniMaxTwoPassSpeedNote.style.cssText = "font-size:11px;color:#facc15;line-height:1.45;";
+  const miniMaxTwoPassLowVramNote = document.createElement("div");
+  miniMaxTwoPassLowVramNote.textContent = "Low-VRAM H3 uses CPU text encoding and a whole-frame learned 3D upscale. Install H3 audio-T8, h3-latent-upscaler and Memory Cleanup. Reference-to-video with source audio only; turn Pass 2 in windows off. Experimental: reviewed on one 7900 XTX scene.";
+  miniMaxTwoPassLowVramNote.style.cssText = "font-size:11px;color:#a1a1aa;line-height:1.45;";
   const miniMaxTwoPassLatentScaleNote = document.createElement("div");
   miniMaxTwoPassLatentScaleNote.textContent = "Learned latent scale controls how much the pass-one video latent is enlarged before pass two. A value of 2 doubles its latent width and height. Keep this at 2 for the supplied upscaler; final width and height remain the actual requested output size.";
   miniMaxTwoPassLatentScaleNote.style.cssText = "font-size:11px;color:#a1a1aa;line-height:1.45;";
@@ -495,6 +499,8 @@ export function buildMiniMaxPanel({
   ]);
   const miniMaxTwoPassSettings = makeSettingsSection("Two-Pass Settings", [
     miniMaxTwoPassSpeedNote,
+    miniMaxTwoPassLowVramH3.wrapper,
+    miniMaxTwoPassLowVramNote,
     makeField("Reference image sizing", miniMaxTwoPassRefImageSize, "Controls the MiniMax H3 reference-conditioning image-size mode. Default: max."),
     makeField("Latent upscaler model", miniMaxTwoPassLatentUpscalerPicker.wrapper),
     ...twoPassControls.map((item) => item.section),
@@ -887,7 +893,7 @@ export function buildMiniMaxPanel({
     miniMaxTwoPassLoraLayout, miniMaxTwoPassLoraPicker, miniMaxTwoPassLoraPreset,
     miniMaxTwoPassLoraPresetButtons, miniMaxTwoPassLoraPresetField, miniMaxTwoPassLoraSection,
     miniMaxTwoPassLoraStatus, miniMaxTwoPassLoraStrength, miniMaxTwoPassOutputCrf, miniMaxTwoPassRefImageSize,
-    miniMaxTwoPassChunking, miniMaxTwoPassChunkMinSeconds,
+    miniMaxTwoPassChunking, miniMaxTwoPassChunkMinSeconds, miniMaxTwoPassLowVramH3,
     miniMaxTwoPassResizeMethod, miniMaxTwoPassSettings, miniMaxTwoPassTeCacheDepth, miniMaxTwoPassTeDevice,
     miniMaxTwoPassTeEnd, miniMaxTwoPassTeMcs, miniMaxTwoPassTeProcessingControl, miniMaxTwoPassTeStart,
     miniMaxTwoPassUseFastVaeDecode, miniMaxUseCurrentSceneVideoButton, miniMaxUseLoras,

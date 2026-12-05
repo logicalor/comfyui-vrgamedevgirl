@@ -185,6 +185,7 @@ export const DEFAULT_MINIMAX_H3_SETTINGS = {
   two_pass_lora_preset: 4,
   two_pass_defaults_version: 1,
   two_pass_latent_upscale_scale: 2,
+  two_pass_low_vram_h3: false,
   two_pass_latent_upscaler_name: "minimax_h3_latent_upscaler_3d_bf16.safetensors",
   use_te_speed: false,
   use_fast_vae_decode: false,
@@ -831,6 +832,7 @@ export function cloneMiniMaxH3Settings(value = {}) {
       ? (source.two_pass_latent_upscale_scale ?? DEFAULT_MINIMAX_H3_SETTINGS.two_pass_latent_upscale_scale)
       : DEFAULT_MINIMAX_H3_SETTINGS.two_pass_latent_upscale_scale))),
     two_pass_latent_upscaler_name: String(source.two_pass_latent_upscaler_name || DEFAULT_MINIMAX_H3_SETTINGS.two_pass_latent_upscaler_name),
+    two_pass_low_vram_h3: Boolean(source.two_pass_low_vram_h3 ?? DEFAULT_MINIMAX_H3_SETTINGS.two_pass_low_vram_h3),
     two_pass_lora_preset: Number(source.two_pass_lora_preset) === 8 ? 8 : 4,
     two_pass_use_te_speed: Boolean(source.two_pass_use_te_speed ?? DEFAULT_MINIMAX_H3_SETTINGS.two_pass_use_te_speed),
     use_feedforward: Boolean(source.use_feedforward ?? DEFAULT_MINIMAX_H3_SETTINGS.use_feedforward),

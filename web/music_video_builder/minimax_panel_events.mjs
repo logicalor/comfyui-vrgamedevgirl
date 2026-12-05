@@ -40,7 +40,7 @@ export function wireMiniMaxPanel({
   miniMaxTwoPassLatentScale, miniMaxTwoPassLatentUpscalerPicker, miniMaxTwoPassLoraPicker,
   miniMaxTwoPassLoraPreset, miniMaxTwoPassLoraPresetButtons, miniMaxTwoPassLoraStatus,
   miniMaxTwoPassLoraStrength, miniMaxTwoPassOutputCrf, miniMaxTwoPassRefImageSize, miniMaxTwoPassResizeMethod,
-  miniMaxTwoPassChunking, miniMaxTwoPassChunkMinSeconds,
+  miniMaxTwoPassChunking, miniMaxTwoPassChunkMinSeconds, miniMaxTwoPassLowVramH3,
   miniMaxTwoPassTeCacheDepth, miniMaxTwoPassTeDevice, miniMaxTwoPassTeEnd, miniMaxTwoPassTeMcs,
   miniMaxTwoPassTeProcessingControl, miniMaxTwoPassTeStart, miniMaxTwoPassUseFastVaeDecode,
   miniMaxUseCurrentSceneVideoButton, miniMaxUseLoras, miniMaxVideoReferenceRows,
@@ -140,6 +140,7 @@ export function wireMiniMaxPanel({
     miniMaxTwoPassResizeMethod,
     miniMaxTwoPassOutputCrf,
     miniMaxTwoPassChunking,
+    miniMaxTwoPassLowVramH3.input,
     miniMaxTwoPassChunkMinSeconds,
     ...twoPassControls.flatMap((pass) => [
       pass.steps,

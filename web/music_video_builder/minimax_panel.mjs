@@ -68,7 +68,7 @@ export function createMiniMaxPanel({
   miniMaxTwoPassLoraLayout, miniMaxTwoPassLoraPicker, miniMaxTwoPassLoraPreset,
   miniMaxTwoPassLoraPresetButtons, miniMaxTwoPassLoraPresetField, miniMaxTwoPassLoraSection,
   miniMaxTwoPassLoraStatus, miniMaxTwoPassLoraStrength, miniMaxTwoPassOutputCrf, miniMaxTwoPassRefImageSize,
-  miniMaxTwoPassChunking, miniMaxTwoPassChunkMinSeconds,
+  miniMaxTwoPassChunking, miniMaxTwoPassChunkMinSeconds, miniMaxTwoPassLowVramH3,
   miniMaxTwoPassResizeMethod, miniMaxTwoPassSettings, miniMaxTwoPassTeCacheDepth, miniMaxTwoPassTeDevice,
   miniMaxTwoPassTeEnd, miniMaxTwoPassTeMcs, miniMaxTwoPassTeProcessingControl, miniMaxTwoPassTeStart,
   miniMaxTwoPassUseFastVaeDecode, miniMaxUseLoras, miniMaxVideoReferenceRows,
@@ -377,6 +377,7 @@ export function createMiniMaxPanel({
       two_pass_lora_preset: Number(miniMaxTwoPassLoraPreset.dataset.preset || 4),
       two_pass_defaults_version: DEFAULT_MINIMAX_H3_SETTINGS.two_pass_defaults_version,
       two_pass_latent_upscale_scale: miniMaxTwoPassLatentScale.value,
+      two_pass_low_vram_h3: miniMaxTwoPassLowVramH3.input.checked,
       two_pass_latent_upscaler_name: currentSettings.render_pass === "three_pass"
         ? miniMaxAdvancedLatentUpscalerPicker.input.value
         : miniMaxTwoPassLatentUpscalerPicker.input.value,
@@ -643,6 +644,7 @@ export function createMiniMaxPanel({
       button.style.color = active ? "#082f49" : "#f4f4f5";
     }
     miniMaxTwoPassLatentScale.value = String(settings.two_pass_latent_upscale_scale);
+    miniMaxTwoPassLowVramH3.input.checked = Boolean(settings.two_pass_low_vram_h3);
     miniMaxTwoPassLatentUpscalerPicker.input.value = settings.two_pass_latent_upscaler_name;
     miniMaxAdvancedLatentUpscalerPicker.input.value = settings.two_pass_latent_upscaler_name;
     const accelerationMultiPass = state.miniMaxH3TwoPassEnabled || state.miniMaxH3ThreePassEnabled;

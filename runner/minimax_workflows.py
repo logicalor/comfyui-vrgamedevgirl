@@ -357,6 +357,23 @@ def _build_minimax_h3_2pass_api_prompt(payload):
         str(payload.get("video_mode") or payload.get("mode") or "reference_to_video")
         .strip().lower().replace("-", "_").replace(" ", "_")
     )
+    low_vram_h3 = _bool_payload(payload, "two_pass_low_vram_h3", False)
+    if low_vram_h3:
+        if video_mode not in {"reference_to_video", "text_to_video"}:
+            raise ValueError("Low-VRAM H3 two-pass currently supports reference-to-video only; disable it for image-to-video.")
+        if str(payload.get("audio_mode") or payload.get("audioMode") or "input_audio").strip().lower() not in {"input_audio"}:
+            raise ValueError("Low-VRAM H3 two-pass currently requires source audio.")
+        if _minimax_h3_is_latent_mode(_minimax_h3_latent_continuation_mode(payload)):
+            raise ValueError("Low-VRAM H3 two-pass has not been validated with masked latent continuation; turn it off or use the standard path.")
+        if str(payload.get("pipeline") or "standard").strip().lower() == "refmod":
+            raise ValueError("Low-VRAM H3 two-pass has not been validated with RefMod; choose the standard pipeline.")
+        if str(payload.get("pass2_chunking") or "off").strip().lower() != "off":
+            raise ValueError("Low-VRAM H3 requires Pass 2 in windows set to off; chunked refinement is not yet supported.")
+        required = ("MiniMaxH3LearnedLatentUpscaleT8Advanced", "MiniMaxH3AVLatentSeparateT8", "MiniMaxH3ConditioningUpscale", "MiniMaxH3AddNoise", "MiniMaxH3ShiftSigmas", "LTXVConcatAVLatent", "DisableNoise", "VRAMCleanup")
+        mappings = _get_comfy_node_mappings()
+        missing = [name for name in required if name not in mappings]
+        if missing:
+            raise ValueError("Low-VRAM H3 requires the H3 audio-T8, rockerBOO/h3-latent-upscaler and Comfyui-Memory_Cleanup nodes. Missing: " + ", ".join(missing))
     workflow_path, prompt = _load_api_template(_minimax_h3_2pass_api_template_path(video_mode))
     prompt = copy.deepcopy(prompt)
     video_prompt = str(_first_payload_value(payload, "prompt", "video_prompt", default="") or "").strip()
@@ -647,6 +664,17 @@ def _build_minimax_h3_2pass_api_prompt(payload):
     if not payload.get("_skip_latent_patches"):
         latent_continuation_settings = _patch_minimax_h3_latent_continuation(prompt, payload)
         save_latent_settings = _patch_minimax_h3_save_latent(prompt, payload, timing)
+    low_vram_summary = None
+    if low_vram_h3:
+        from .minimax_low_vram import apply_low_vram_h3
+
+        if latent_scale > 4.0:
+            raise ValueError("Low-VRAM H3 learned upscale supports scale 1 through 4.")
+        low_vram_summary = apply_low_vram_h3(
+            prompt, latent_upscaler_name, latent_scale,
+            _float_payload(payload, "sigma_pass2_video", 12.0, 0.01, 100) if _bool_payload(payload, "sigma_pass2_enabled", False) else 12.0,
+            _float_payload(payload, "sigma_pass2_audio", 3.0, 0.01, 100) if _bool_payload(payload, "sigma_pass2_enabled", False) else 3.0,
+        )
     if video_mode == "image_to_video":
         patch_i2v_keyframe_timing(prompt, timing)
     refmod_summary = None
@@ -677,6 +705,7 @@ def _build_minimax_h3_2pass_api_prompt(payload):
         "post_render_trim": {"start": timing.final_trim_start_seconds, "duration": timing.final_trim_duration_seconds, "frames": timing.final_frame_count},
         "reference_inputs": {"image_count": len(image_paths), "video_count": len(video_references)},
         "two_pass": {
+            "low_vram_h3": low_vram_summary,
             "pass1_steps": prompt["124"]["inputs"]["steps"],
             "pass2_steps": prompt["190"]["inputs"]["value"],
             "final_width": final_width,

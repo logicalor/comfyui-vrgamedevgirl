@@ -1111,6 +1111,7 @@ export function createVideoRender({
         final_width: twoPass ? outputFrame.width : undefined,
         final_height: twoPass ? outputFrame.height : undefined,
         latent_upscale_scale: twoPass ? miniMaxSettings.two_pass_latent_upscale_scale : undefined,
+        two_pass_low_vram_h3: twoPass ? miniMaxSettings.two_pass_low_vram_h3 : undefined,
         latent_upscaler_name: (twoPass || threePass) ? miniMaxSettings.two_pass_latent_upscaler_name : undefined,
         use_te_speed: !twoPass && !threePass ? miniMaxSettings.use_te_speed : undefined,
         ...Object.fromEntries(["te_speed", "feedforward", "block_sparse_attention"].flatMap((key) =>
