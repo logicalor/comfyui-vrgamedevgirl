@@ -36,6 +36,16 @@ def apply_low_vram_h3(prompt, model_name, scale, shift_video=12.0, shift_audio=3
                 model = lora_ref
     conditioning = list(prompt["193"]["inputs"]["conditioning"])
     sampler = prompt["194"]["inputs"]
+    original_latent = list(sampler["latent_image"])
+    masked_continuation = None
+    if len(original_latent) == 2:
+        candidate = prompt.get(str(original_latent[0]), {})
+        if candidate.get("class_type") == "VRGDG_MiniMaxH3ApplyMaskedContinuation":
+            if candidate.get("inputs", {}).get("latent") != ["189", 0]:
+                raise ValueError("Low-VRAM H3 found an unexpected second-pass continuation input")
+            if candidate.get("inputs", {}).get("include_audio"):
+                raise ValueError("Low-VRAM H3 source-audio continuation cannot replace Audio Drive audio")
+            masked_continuation = str(original_latent[0])
     sigmas = list(sampler["sigmas"])
     noise = list(sampler["noise"])
     conditioning_consumers = [
@@ -82,7 +92,13 @@ def apply_low_vram_h3(prompt, model_name, scale, shift_video=12.0, shift_audio=3
     disable = add("DisableNoise", {}, "Low-VRAM H3 - Noise already applied")
     prompt["193"]["inputs"]["conditioning"] = cond
     sampler["noise"] = disable
-    sampler["latent_image"] = joined
+    if masked_continuation is not None:
+        # AddNoise does not honor the protected-head mask. Restore the
+        # predecessor after noise injection, not before it.
+        prompt[masked_continuation]["inputs"]["latent"] = joined
+        sampler["latent_image"] = [masked_continuation, 0]
+    else:
+        sampler["latent_image"] = joined
     # Use the normal GPU execution path, then release the large encoder and
     # reference VAEs before the diffusion model is loaded.
     prompt["128"]["inputs"].pop("device", None)
@@ -104,4 +120,5 @@ def apply_low_vram_h3(prompt, model_name, scale, shift_video=12.0, shift_audio=3
         "upscaler": up[0], "cleanup": cleanup[0],
         "conditioning_cleanup": conditioning_cleanup[0], "text_encoder_device": "default",
         "shared_te_speed": shared_te_speed,
+        "masked_continuation_node_id": masked_continuation,
     }

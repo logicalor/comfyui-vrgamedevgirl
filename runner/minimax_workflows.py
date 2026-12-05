@@ -363,8 +363,6 @@ def _build_minimax_h3_2pass_api_prompt(payload):
             raise ValueError("Low-VRAM H3 two-pass currently supports reference-to-video only; disable it for image-to-video.")
         if str(payload.get("audio_mode") or payload.get("audioMode") or "input_audio").strip().lower() not in {"input_audio"}:
             raise ValueError("Low-VRAM H3 two-pass currently requires source audio.")
-        if _minimax_h3_is_latent_mode(_minimax_h3_latent_continuation_mode(payload)):
-            raise ValueError("Low-VRAM H3 two-pass has not been validated with masked latent continuation; turn it off or use the standard path.")
         if str(payload.get("pipeline") or "standard").strip().lower() == "refmod":
             raise ValueError("Low-VRAM H3 two-pass has not been validated with RefMod; choose the standard pipeline.")
         if str(payload.get("pass2_chunking") or "off").strip().lower() != "off":
