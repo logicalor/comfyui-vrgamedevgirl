@@ -580,6 +580,11 @@ def _build_storyboard_video_prompt(payload):
         label="Storyboard Gemma4",
         preserve_paragraphs=True,
     )
+    prompt = extract_prompt_text_from_gemma_output(
+        prompt,
+        scene_bundle.get("selected_scene_number"),
+        ("video_prompt", "i2v_prompt", "video", "prompt"),
+    )
     prompt = _ensure_storyboard_starting_shot(
         _enforce_storyboard_high_motion_language(
             _enforce_storyboard_video_facial_requirements(

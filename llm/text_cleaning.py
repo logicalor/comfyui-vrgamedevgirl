@@ -54,17 +54,17 @@ def _scene_number(value):
         return None
 
 
-def _walk_prompt_values(value):
+def _walk_prompt_values(value, prompt_keys=_PROMPT_KEYS):
     if isinstance(value, dict):
-        for key in _PROMPT_KEYS:
+        for key in prompt_keys:
             text = str(value.get(key) or "").strip()
             if text:
                 yield text
         for child in value.values():
-            yield from _walk_prompt_values(child)
+            yield from _walk_prompt_values(child, prompt_keys)
     elif isinstance(value, list):
         for item in value:
-            yield from _walk_prompt_values(item)
+            yield from _walk_prompt_values(item, prompt_keys)
 
 
 def _items_for_scene(parsed, target_scene_number):
@@ -89,10 +89,11 @@ def _items_for_scene(parsed, target_scene_number):
     return items
 
 
-def extract_prompt_text_from_gemma_output(text, scene_number=None):
+def extract_prompt_text_from_gemma_output(text, scene_number=None, prompt_keys=None):
     original = _strip_json_fence(text)
     if not original:
         return original
+    keys = tuple(prompt_keys) if prompt_keys is not None else _PROMPT_KEYS
     target_scene_number = _scene_number(scene_number)
     for candidate in _json_candidates(original):
         try:
@@ -100,9 +101,9 @@ def extract_prompt_text_from_gemma_output(text, scene_number=None):
         except Exception:
             continue
         for item in _items_for_scene(parsed, target_scene_number):
-            for prompt in _walk_prompt_values(item):
+            for prompt in _walk_prompt_values(item, keys):
                 return prompt
-        for prompt in _walk_prompt_values(parsed):
+        for prompt in _walk_prompt_values(parsed, keys):
             return prompt
     return original
 
