@@ -80,7 +80,8 @@ class BuilderAdapterTests(unittest.TestCase):
             audio.touch()
             payload = {"project_folder": folder, "audio_path": str(audio), "prompt": "Original prompt",
                        "scene_number": 1, "scene_duration_seconds": 3.0, "source_duration_seconds": 3.0,
-                       "two_pass_low_vram_h3": True, "pass2_chunking": "off", "latent_upscale_scale": 2.0}
+                       "two_pass_low_vram_h3": True, "two_pass_use_te_speed": True,
+                       "pass2_chunking": "off", "ref_image_size": "match", "latent_upscale_scale": 2.0}
             with patch.object(workflows, "_require_model_choice"), \
                  patch.object(workflows, "_clean_lora_name", side_effect=lambda name: name), \
                  patch.object(workflows, "_trim_minimax_h3_audio_context", return_value={"audio_path": str(audio)}), \
@@ -90,6 +91,7 @@ class BuilderAdapterTests(unittest.TestCase):
                 standard = workflows._build_minimax_h3_2pass_api_prompt({**payload, "two_pass_low_vram_h3": False})
             self.assertIsNone(standard["two_pass"]["low_vram_h3"])
             self.assertIn("189", standard["prompt"])
+            self.assertIn("9211", standard["prompt"])
             self.assertNotIn("9600", standard["prompt"])
             graph = result["prompt"]
             self.assertTrue(result["save_latent_settings"]["enabled"])
@@ -101,6 +103,12 @@ class BuilderAdapterTests(unittest.TestCase):
             self.assertEqual(graph[conditioning_cleanup]["inputs"]["anything"], ["136", 0])
             self.assertEqual(graph["126"]["inputs"]["conditioning"], [conditioning_cleanup, 0])
             self.assertEqual(graph["138"]["inputs"]["value"], "Original prompt")
+            self.assertEqual(graph["136"]["inputs"]["ref_image_size"], "match")
+            self.assertEqual(result["two_pass"]["low_vram_h3"]["shared_te_speed"], "208")
+            self.assertNotIn("9211", graph)
+            self.assertEqual(graph["207"]["inputs"]["model"], ["208", 0])
+            self.assertEqual(graph["192"]["inputs"]["model"], ["207", 0])
+            self.assertEqual(graph["193"]["inputs"]["model"], ["207", 0])
             for node in graph.values():
                 for value in node.get("inputs", {}).values():
                     if isinstance(value, list) and len(value) == 2 and isinstance(value[0], str) and isinstance(value[1], int):
@@ -110,10 +118,18 @@ class BuilderAdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "windows"):
             self.workflows._build_minimax_h3_2pass_api_prompt({"two_pass_low_vram_h3": True, "pass2_chunking": "auto"})
 
+    def test_max_reference_size_is_rejected_explicitly(self):
+        with self.assertRaisesRegex(ValueError, "Reference image size"):
+            self.workflows._build_minimax_h3_2pass_api_prompt({
+                "two_pass_low_vram_h3": True, "pass2_chunking": "off", "ref_image_size": "max",
+            })
+
     def test_missing_dependencies_fail_clearly(self):
         with patch.object(self.workflows, "_get_comfy_node_mappings", return_value={}):
             with self.assertRaisesRegex(ValueError, "MiniMaxH3AddNoise"):
-                self.workflows._build_minimax_h3_2pass_api_prompt({"two_pass_low_vram_h3": True, "pass2_chunking": "off"})
+                self.workflows._build_minimax_h3_2pass_api_prompt({
+                    "two_pass_low_vram_h3": True, "pass2_chunking": "off", "ref_image_size": "match",
+                })
 
 
 if __name__ == "__main__":

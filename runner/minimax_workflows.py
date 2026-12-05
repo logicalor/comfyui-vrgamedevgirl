@@ -369,6 +369,8 @@ def _build_minimax_h3_2pass_api_prompt(payload):
             raise ValueError("Low-VRAM H3 two-pass has not been validated with RefMod; choose the standard pipeline.")
         if str(payload.get("pass2_chunking") or "off").strip().lower() != "off":
             raise ValueError("Low-VRAM H3 requires Pass 2 in windows set to off; chunked refinement is not yet supported.")
+        if str(payload.get("ref_image_size") or "max").strip().lower() != "match":
+            raise ValueError("Low-VRAM H3 requires Reference image size set to match; max-reference refinement failed visual review.")
         required = ("MiniMaxH3LearnedLatentUpscaleT8Advanced", "MiniMaxH3AVLatentSeparateT8", "MiniMaxH3ConditioningUpscale", "MiniMaxH3AddNoise", "MiniMaxH3ShiftSigmas", "LTXVConcatAVLatent", "DisableNoise", "VRAMCleanup")
         mappings = _get_comfy_node_mappings()
         missing = [name for name in required if name not in mappings]

@@ -13,6 +13,27 @@ def apply_low_vram_h3(prompt, model_name, scale, shift_video=12.0, shift_audio=3
         raise ValueError("Low-VRAM H3 graph is missing Builder nodes: " + ", ".join(missing))
     source = list(prompt["189"]["inputs"]["original_av_latent"])
     model = list(prompt["193"]["inputs"]["model"])
+    shared_te_speed = None
+    pass2_te = prompt.get(model[0], {})
+    if pass2_te.get("class_type") == "TESpeedMiniMaxH3":
+        lora_ref = list(pass2_te["inputs"]["model"])
+        lora = prompt.get(lora_ref[0], {})
+        base_ref = list(lora.get("inputs", {}).get("model", []))
+        if lora.get("class_type") == "LoraLoaderModelOnly" and len(base_ref) == 2:
+            shared = next((
+                node_id for node_id, node in prompt.items()
+                if node_id != model[0] and node.get("class_type") == "TESpeedMiniMaxH3"
+                and node.get("inputs", {}).get("model") == base_ref
+            ), None)
+            if shared is not None:
+                shared_te_speed = shared
+                lora["inputs"]["model"] = [shared, 0]
+                for node in prompt.values():
+                    for key, value in node.get("inputs", {}).items():
+                        if value == model:
+                            node["inputs"][key] = list(lora_ref)
+                prompt.pop(model[0])
+                model = lora_ref
     conditioning = list(prompt["193"]["inputs"]["conditioning"])
     sampler = prompt["194"]["inputs"]
     sigmas = list(sampler["sigmas"])
@@ -82,4 +103,5 @@ def apply_low_vram_h3(prompt, model_name, scale, shift_video=12.0, shift_audio=3
     return {
         "upscaler": up[0], "cleanup": cleanup[0],
         "conditioning_cleanup": conditioning_cleanup[0], "text_encoder_device": "default",
+        "shared_te_speed": shared_te_speed,
     }

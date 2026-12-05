@@ -60,9 +60,10 @@ _INT_CHOICES: Dict[str, Tuple[int, ...]] = {
 SETTING_NOTES: Dict[str, str] = {
     "two_pass_low_vram_h3": (
         "Experimental opt-in whole-frame H3 refinement with conditioning-model release before diffusion and a learned H3 3D upscaler. "
-        "Use 2 Pass with reference-to-video and source audio, standard pipeline, continuity off and pass2_chunking off. "
+        "Use 2 Pass with reference-to-video, ref_image_size=match and source audio; standard pipeline, continuity off and pass2_chunking off. "
         "Requires MiniMax H3 audio-T8, rockerBOO/h3-latent-upscaler and Comfyui-Memory_Cleanup nodes, "
-        "plus the selected compatible 3D upscaler checkpoint. Tested on one RX 7900 XTX scene; not a guarantee of fit."
+        "plus the selected compatible 3D upscaler checkpoint. Two full renders of one RX 7900 XTX scene passed sampled-frame review; "
+        "motion, audio quality and other scenes remain unvalidated."
     ),
     "use_dmad": (
         "DMAD 4-step sampling, the Builder's Standard / DMAD buttons. Patching it to true fills in the DMAD LoRA (pass 1, extra LoRA slot 1), "
