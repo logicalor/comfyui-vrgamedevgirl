@@ -480,7 +480,7 @@ export function buildMiniMaxPanel({
   miniMaxTwoPassSpeedNote.textContent = "The selected Turbo LoRA is applied ONLY to pass 2 and makes the refinement pass MUCH faster. TE-Speed is separate optional acceleration for the model path; uncheck it to bypass the OSS speed node completely.";
   miniMaxTwoPassSpeedNote.style.cssText = "font-size:11px;color:#facc15;line-height:1.45;";
   const miniMaxTwoPassLowVramNote = document.createElement("div");
-  miniMaxTwoPassLowVramNote.textContent = "Low-VRAM H3 uses CPU text encoding and a whole-frame learned 3D upscale. Install H3 audio-T8, h3-latent-upscaler and Memory Cleanup. Reference-to-video with source audio only; turn Pass 2 in windows off. Experimental: reviewed on one 7900 XTX scene.";
+  miniMaxTwoPassLowVramNote.textContent = "Low-VRAM H3 releases conditioning models before diffusion and uses a whole-frame learned 3D upscale. Install H3 audio-T8, h3-latent-upscaler and Memory Cleanup. Reference-to-video with source audio only; turn Pass 2 in windows off. Experimental: Builder output has failed visual review.";
   miniMaxTwoPassLowVramNote.style.cssText = "font-size:11px;color:#a1a1aa;line-height:1.45;";
   const miniMaxTwoPassLatentScaleNote = document.createElement("div");
   miniMaxTwoPassLatentScaleNote.textContent = "Learned latent scale controls how much the pass-one video latent is enlarged before pass two. A value of 2 doubles its latent width and height. Keep this at 2 for the supplied upscaler; final width and height remain the actual requested output size.";

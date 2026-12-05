@@ -37,7 +37,14 @@ class LowVramGraphTests(unittest.TestCase):
         self.assertEqual(graph[result["cleanup"]]["inputs"]["anything"], ["194", 0])
         self.assertEqual(graph["122"]["inputs"]["samples"], ["9850", 0])
         self.assertEqual(graph[graph["194"]["inputs"]["noise"][0]]["class_type"], "DisableNoise")
-        self.assertEqual(graph["128"]["inputs"]["device"], "cpu")
+        self.assertNotIn("device", graph["128"]["inputs"])
+        conditioning_cleanup = result["conditioning_cleanup"]
+        self.assertEqual(graph[conditioning_cleanup]["inputs"]["anything"], ["136", 0])
+        self.assertEqual(graph["126"]["inputs"]["conditioning"], [conditioning_cleanup, 0])
+        cond = graph["193"]["inputs"]["conditioning"]
+        self.assertEqual(graph[cond[0]]["class_type"], "MiniMaxH3ConditioningUpscale")
+        self.assertEqual(graph[cond[0]]["inputs"]["conditioning"], [conditioning_cleanup, 0])
+        self.assertNotEqual(graph[conditioning_cleanup]["inputs"]["anything"], [conditioning_cleanup, 0])
         self.assertEqual(graph["9401"]["class_type"], "ExistingSigmaShift")
         self.assertEqual(graph["9402"]["class_type"], "ExistingSigmaShift")
         for node in graph.values():
@@ -89,7 +96,10 @@ class BuilderAdapterTests(unittest.TestCase):
             first = result["save_latent_settings"]["pass1_save_node_id"]
             self.assertIsNotNone(first)
             self.assertEqual(graph[result["two_pass"]["low_vram_h3"]["upscaler"]]["inputs"]["av_latent"], [first, 0])
-            self.assertEqual(graph["128"]["inputs"]["device"], "cpu")
+            self.assertNotIn("device", graph["128"]["inputs"])
+            conditioning_cleanup = result["two_pass"]["low_vram_h3"]["conditioning_cleanup"]
+            self.assertEqual(graph[conditioning_cleanup]["inputs"]["anything"], ["136", 0])
+            self.assertEqual(graph["126"]["inputs"]["conditioning"], [conditioning_cleanup, 0])
             self.assertEqual(graph["138"]["inputs"]["value"], "Original prompt")
             for node in graph.values():
                 for value in node.get("inputs", {}).values():

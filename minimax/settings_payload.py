@@ -59,7 +59,7 @@ _INT_CHOICES: Dict[str, Tuple[int, ...]] = {
 # One line per setting that agents get wrong without it, shown by minimax_h3_settings_schema.
 SETTING_NOTES: Dict[str, str] = {
     "two_pass_low_vram_h3": (
-        "Experimental opt-in whole-frame H3 refinement using CPU text encoding and a learned H3 3D upscaler. "
+        "Experimental opt-in whole-frame H3 refinement with conditioning-model release before diffusion and a learned H3 3D upscaler. "
         "Use 2 Pass with reference-to-video and source audio, standard pipeline, continuity off and pass2_chunking off. "
         "Requires MiniMax H3 audio-T8, rockerBOO/h3-latent-upscaler and Comfyui-Memory_Cleanup nodes, "
         "plus the selected compatible 3D upscaler checkpoint. Tested on one RX 7900 XTX scene; not a guarantee of fit."

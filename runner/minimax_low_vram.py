@@ -17,6 +17,12 @@ def apply_low_vram_h3(prompt, model_name, scale, shift_video=12.0, shift_audio=3
     sampler = prompt["194"]["inputs"]
     sigmas = list(sampler["sigmas"])
     noise = list(sampler["noise"])
+    conditioning_consumers = [
+        (node, key)
+        for node in prompt.values()
+        for key, value in node.get("inputs", {}).items()
+        if value == conditioning
+    ]
 
     def add(kind, inputs, title):
         node_id = 9600
@@ -26,6 +32,12 @@ def apply_low_vram_h3(prompt, model_name, scale, shift_video=12.0, shift_audio=3
         prompt[key] = {"class_type": kind, "inputs": inputs, "_meta": {"title": title}}
         return [key, 0]
 
+    conditioning_cleanup = add("VRAMCleanup", {
+        "anything": conditioning, "offload_model": True, "offload_cache": True,
+    }, "Low-VRAM H3 - Release conditioning models before diffusion")
+    for node, key in conditioning_consumers:
+        node["inputs"][key] = list(conditioning_cleanup)
+
     up = add("MiniMaxH3LearnedLatentUpscaleT8Advanced", {
         "av_latent": source, "model_name": model_name, "size_mode": "scale_by",
         "scale_by": scale, "target_megapixels": 0.589824, "target_width": 1024,
@@ -34,7 +46,7 @@ def apply_low_vram_h3(prompt, model_name, scale, shift_video=12.0, shift_audio=3
     }, "Low-VRAM H3 - Learned 3D upscale")
     split = add("MiniMaxH3AVLatentSeparateT8", {"av_latent": up}, "Low-VRAM H3 - Separate AV")
     cond = add("MiniMaxH3ConditioningUpscale", {
-        "conditioning": conditioning, "scale_by": scale, "upscale_method": "bilinear",
+        "conditioning": list(conditioning_cleanup), "scale_by": scale, "upscale_method": "bilinear",
     }, "Low-VRAM H3 - Upscale conditioning")
     video = add("MiniMaxH3AddNoise", {
         "model": model, "noise": noise, "sigmas": sigmas, "latent_image": split,
@@ -50,7 +62,9 @@ def apply_low_vram_h3(prompt, model_name, scale, shift_video=12.0, shift_audio=3
     prompt["193"]["inputs"]["conditioning"] = cond
     sampler["noise"] = disable
     sampler["latent_image"] = joined
-    prompt["128"]["inputs"]["device"] = "cpu"
+    # Use the normal GPU execution path, then release the large encoder and
+    # reference VAEs before the diffusion model is loaded.
+    prompt["128"]["inputs"].pop("device", None)
 
     # The final save's source, if present, must remain the refined latent.
     for node in prompt.values():
@@ -65,4 +79,7 @@ def apply_low_vram_h3(prompt, model_name, scale, shift_video=12.0, shift_audio=3
         prompt["122"]["inputs"]["samples"] = cleanup
     for node_id in ("181", "182", "188", "189"):
         prompt.pop(node_id, None)
-    return {"upscaler": up[0], "cleanup": cleanup[0], "text_encoder_device": "cpu"}
+    return {
+        "upscaler": up[0], "cleanup": cleanup[0],
+        "conditioning_cleanup": conditioning_cleanup[0], "text_encoder_device": "default",
+    }
