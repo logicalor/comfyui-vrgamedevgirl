@@ -176,6 +176,7 @@ test('Render All error dialog offers bypass and retries the same scope', async (
     normalizeBatchScope: (value) => value || 'all',
     batchTargetItems: () => [c.segment, existing, draft].map((segment, index) => ({ segment, index })),
     selectedSegmentVideoPath: (item) => item.video_path || '',
+    hasUsableMiniMaxDraft: (item) => Boolean(item?.minimax_h3_draft?.id) && !item?.video_timing_invalidated,
     renderMissingListHtml: (missing) => missing.join('\n'),
     renderAllScenes: async (options) => { retried = options; },
   });
@@ -209,6 +210,7 @@ test('Render All preflight checks only scenes that will be rendered', () => {
     batchTargetItems: () => scenes,
     segmentIndexInfo: (item) => ({ index: scenes.findIndex(({ segment }) => segment === item) }),
     selectedSegmentVideoPath: (item) => item.video_path || '',
+    hasUsableMiniMaxDraft: (item) => Boolean(item?.minimax_h3_draft?.id) && !item?.video_timing_invalidated,
     normalizeProjectVideoEngine: () => 'minimax_h3',
     miniMaxH3SettingsForSegment: () => ({ audio_mode: 'built_in_audio' }),
     validateMiniMaxSceneReadyForVideo: () => [],

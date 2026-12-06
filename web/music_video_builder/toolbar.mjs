@@ -104,7 +104,7 @@ export function wireToolbar({
   openAutoBuildModal, openBuilderAgentModal, openBulkSegmentsModal, openGemmaRunnerModal,
   openLyricMappingWorkflowModal, openPromptOptionsModal, openReferenceBuilderTargetChooser,
   openRenderLogModal, openSceneAudioOptionsButton, openSceneOptions, openSettingsModal, openSnapSceneEdgeMenu,
-  openStitchPreviewModal, openStoryboardBuilderFromProject, openStoryBuilder, openWhatsNewModal,
+  openStitchPreviewModal, openStoryboardBuilderFromProject, openStoryBuilder, openTimingStemsModal, openWhatsNewModal,
   openWizardFromBuilder, overlayTrackHintButton, overlayTrackToggleButton, pauseTimelineForEditing,
   pickAudioButton, pickIdLoraReferenceAudioButton, pickSrtButton, projectAudioFileInput, projectSrtFileInput,
   promptCreatorButton, promptOptionsButton, redo, redoButton, renderAllButton, renderImageSlideshowPreview,
@@ -114,7 +114,8 @@ export function wireToolbar({
   setTimelineRangePoint, settingsButton, silentAudioDurationInput, slideshowPreviewButton,
   snapSceneEdgeButton, splitActiveSceneAtPlayhead, splitSceneButton, state, stitchPreviewButton,
   stopCurrentWorkflow, stopWorkflowButton, storyboardBuilderButton, syncGlobalAudioModeControls,
-  syncTimelineTrimModeButton, textGemmaRunnerPayload, syncVideoTypeControl, toggleOverlayTrack, undo, undoButton,
+  syncTimelineTrimModeButton, textGemmaRunnerPayload, syncVideoTypeControl, timingStemsButton, toggleOverlayTrack,
+  undo, undoButton,
   updateAudioScrubbers, updatePromptRunnerButtonLabels, updateStatus, updateStatusAction, updateV10Button,
   updateV10HintButton, updateWhatsNewAction, videoTypeSelect, whatsNewMenuButton,
   wizardButton, zEnhanceAllButton, zEnhanceAllToolButton, zImageAllButton,
@@ -265,6 +266,7 @@ export function wireToolbar({
   };
   fluxReferenceBuilderButton.onclick = openReferenceBuilderTargetChooser;
   lyricMapperButton.onclick = openLyricMappingWorkflowModal;
+  timingStemsButton.onclick = () => openTimingStemsModal?.();
   sendToPromptCreatorButton.onclick = sendCurrentProjectToPromptCreator;
   promptOptionsButton.onclick = openPromptOptionsModal;
   gemmaRunnerButton.onclick = openGemmaRunnerModal;
@@ -368,6 +370,8 @@ export function buildProjectControls({ node }) {
   pickAudioButton.textContent = "Choose Audio";
   pickSrtButton.textContent = "Choose SRT";
   const settingsButton = makeButton("Settings");
+  const timingStemsButton = makeButton("Timing Stems");
+  timingStemsButton.title = "Add vocal stems that supply lyric timing only, generate and review their SRT, and apply approved timing. The main audio is never changed.";
   const reviewGuideButton = makeButton("Review Guide");
   reviewGuideButton.title = "Open the AI Video Builder guide on GitHub.";
   const whatsNewMenuButton = makeButton("What's New");
@@ -421,8 +425,8 @@ export function buildProjectControls({ node }) {
     audioInput, autoSaveControl, branchProjectButton, closeButton, exportProjectButton, fullscreenButton,
     importProjectButton, loadButton, loadLastProjectButton, loadSessionButton, loadSrtButton, menuButton,
     newProjectButton, pickAudioButton, pickSrtButton, projectInput, reviewGuideButton, saveButton,
-    saveProjectAsButton, settingsButton, srtInput, topbar, uiProfileControls, uiProfileField, videoTypeField,
-    videoTypeSelect, whatsNewMenuButton,
+    saveProjectAsButton, settingsButton, srtInput, timingStemsButton, topbar, uiProfileControls, uiProfileField,
+    videoTypeField, videoTypeSelect, whatsNewMenuButton,
   };
 }
 
@@ -430,7 +434,7 @@ export function buildTopbar({
   autoSaveControl, branchProjectButton, builderETAState, builderLifecycle, closeBuilderNow, closeButton,
   exportProjectButton, fullscreenButton, importProjectButton, loadLastProjectButton, loadSessionButton,
   menuButton, newProjectButton, overlay, reviewGuideButton, saveButton, saveProjectAsButton, saveSession,
-  refreshBuilder, settingsButton, topbar, uiProfileField, videoTypeField, whatsNewMenuButton,
+  refreshBuilder, settingsButton, timingStemsButton, topbar, uiProfileField, videoTypeField, whatsNewMenuButton,
 }) {
   const confirmCloseBuilder = () => {
     const backdrop = document.createElement("div");
@@ -619,6 +623,12 @@ export function buildTopbar({
     width: 54,
     title: "Make a YouTube-style thumbnail from a scene image and show it at the start of the final video.",
   });
+  styleCompactToolbarButton(timingStemsButton, {
+    lines: ["Timing", "Stems"],
+    icon: "mapping",
+    width: 58,
+    title: "Add vocal stems for lyric timing only, review their estimated SRT, and apply approved timing without changing the main audio.",
+  });
   // Hidden until the build answers that it can make thumbnails (wireThumbnail shows it).
   thumbnailButton.style.display = "none";
   styleCompactToolbarButton(gemmaRunnerButton, {
@@ -706,12 +716,16 @@ export function buildTopbar({
   const importActions = document.createElement("div");
   importActions.style.cssText = "display:flex;gap:5px;align-items:center;justify-content:center;flex-wrap:nowrap;min-width:0;overflow:visible;";
   function syncWorkflowActionOrder(videoType) {
-    const order = normalizeProjectVideoType(videoType) === "singing"
-      ? [wizardButton, autoBuildButton, fluxReferenceBuilderButton, lyricMapperButton, storyboardBuilderButton,
+    const singing = normalizeProjectVideoType(videoType) === "singing";
+    const story = normalizeProjectVideoType(videoType) === "story";
+    const order = singing
+      ? [wizardButton, autoBuildButton, fluxReferenceBuilderButton, lyricMapperButton, timingStemsButton, storyboardBuilderButton,
         refModsStudioButton, refPackStudioButton, refModsViewerButton, gemmaRunnerButton, promptOptionsButton, thumbnailButton]
       : [wizardButton, autoBuildButton, storyboardBuilderButton, fluxReferenceBuilderButton,
-        refModsStudioButton, refPackStudioButton, refModsViewerButton, lyricMapperButton, gemmaRunnerButton, promptOptionsButton,
-        thumbnailButton];
+        refModsStudioButton, refPackStudioButton, refModsViewerButton, lyricMapperButton,
+        ...(story ? [timingStemsButton] : []), gemmaRunnerButton, promptOptionsButton, thumbnailButton];
+    // Timing stems are available for lyric and Story Mode projects, but not for Speaking or no-lip-sync projects.
+    if (!singing && !story && timingStemsButton.parentElement === importActions) timingStemsButton.remove();
     if (order.every((button, index) => importActions.children[index] === button)) return;
     importActions.append(...order);
   }
@@ -880,8 +894,8 @@ export function buildTopbar({
     lyricMapperButton, menuDropdown, pollBuilderResources, positionBuilderETA, positionBuilderResourceMonitor,
     projectBatchButton, projectVideoEngineBadge, promptCreatorButton, promptOptionsButton, renderAllButton,
     renderLogButton, sendToPromptCreatorButton, slideshowPreviewButton, stitchPreviewButton,
-    syncWorkflowActionOrder, stopWorkflowButton, storyboardBuilderButton, thumbnailButton, updateV10Button,
-    updateV10HintButton, wizardButton, zEnhanceAllButton, zEnhanceAllToolButton, zImageAllButton,
+    syncWorkflowActionOrder, stopWorkflowButton, storyboardBuilderButton, thumbnailButton, timingStemsButton,
+    updateV10Button, updateV10HintButton, wizardButton, zEnhanceAllButton, zEnhanceAllToolButton, zImageAllButton,
   };
 }
 

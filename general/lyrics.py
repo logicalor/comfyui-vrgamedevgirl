@@ -8,6 +8,8 @@ import wave
 import torch
 import torchaudio
 
+from .lyrics_gap import apply_gap_adjustment as _apply_gap_adjustment
+
 
 #################### Added on 9/16/2025
 
@@ -1145,6 +1147,33 @@ class VRGDG_TimestampedLyricsExtractor(VRGDG_ManualLyricsExtractor_SRT_Advanced)
             },
             "optional": {
                 "unload_after": ("BOOLEAN", {"default": True, "tooltip": "Turn off to keep stable-ts loaded for the next run."}),
+                "adjust_gaps": (
+                    "BOOLEAN",
+                    {
+                        "default": False,
+                        "tooltip": "Optional Stable-ts gap adjustment: replace segment timestamps with detected "
+                        "nonspeech sections. It is still an estimate, not exact.",
+                    },
+                ),
+                "duration_threshold": (
+                    "FLOAT",
+                    {
+                        "default": 0.75,
+                        "min": 0.0,
+                        "max": 1.0,
+                        "step": 0.05,
+                        "tooltip": "Gap adjustment: only nonspeech sections at least this fraction of the longest "
+                        "overlapping gap are used.",
+                    },
+                ),
+                "one_section": (
+                    "BOOLEAN",
+                    {
+                        "default": False,
+                        "tooltip": "Gap adjustment: use only one nonspeech section per gap. Recommended when the "
+                        "gaps have no sound.",
+                    },
+                ),
             },
         }
 
@@ -1163,12 +1192,36 @@ class VRGDG_TimestampedLyricsExtractor(VRGDG_ManualLyricsExtractor_SRT_Advanced)
             })
         return words
 
-    def _segments_from_stable_result(self, result):
+    def _segments_from_stable_result(self, result, prefer_segment_times=False):
         segments = []
         for seg in getattr(result, "segments", []) or []:
             text = self._clean_lyric(getattr(seg, "text", "") or "")
             words = self._segment_words(seg)
-            if words:
+            seg_start_raw = getattr(seg, "start", None)
+            seg_end_raw = getattr(seg, "end", None)
+            seg_start = seg_end = None
+            try:
+                if seg_start_raw is not None and seg_end_raw is not None:
+                    seg_start = float(seg_start_raw)
+                    seg_end = float(seg_end_raw)
+            except (TypeError, ValueError):
+                seg_start = seg_end = None
+            prefer_seg = (
+                prefer_segment_times
+                and seg_start is not None
+                and seg_end is not None
+                and math.isfinite(seg_start)
+                and math.isfinite(seg_end)
+                and seg_end >= seg_start
+            )
+            if prefer_seg:
+                # Gap adjustment replaces segment timestamps; use them for the cue bounds while the
+                # word timings stay with the segment for later word-boundary reporting.
+                start = float(seg_start)
+                end = float(seg_end)
+                if not text:
+                    text = self._clean_lyric(" ".join(w["text"] for w in words))
+            elif words:
                 start = float(words[0]["start"])
                 end = float(words[-1]["end"])
                 if not text:
@@ -2011,6 +2064,9 @@ class VRGDG_TimestampedLyricsExtractor(VRGDG_ManualLyricsExtractor_SRT_Advanced)
         max_scene_seconds=8.0,
         vocal_tail_padding_seconds=0.6,
         unload_after=True,
+        adjust_gaps=False,
+        duration_threshold=0.75,
+        one_section=False,
         **kwargs
     ):
         try:
@@ -2081,7 +2137,26 @@ class VRGDG_TimestampedLyricsExtractor(VRGDG_ManualLyricsExtractor_SRT_Advanced)
                 if use_acoustic_reference_timing:
                     mode = "transcribe_reference_words"
 
-            stable_segments = self._segments_from_stable_result(result)
+            # Opt-in only: gap adjustment replaces segment timestamps with detected nonspeech sections.
+            # Both align and transcribe results are stable-ts results, but a stand-in result may not be.
+            result, gap_adjustment = _apply_gap_adjustment(
+                result,
+                adjust_gaps=adjust_gaps,
+                duration_threshold=duration_threshold,
+                one_section=one_section,
+            )
+            if gap_adjustment.get("warning"):
+                print(f"[TimestampedLyrics] {gap_adjustment['warning']}")
+            elif gap_adjustment.get("applied"):
+                print(
+                    "[TimestampedLyrics] Applied optional Stable-ts gap adjustment "
+                    f"(duration_threshold={gap_adjustment.get('duration_threshold')}, "
+                    f"one_section={gap_adjustment.get('one_section')}). Still an estimate."
+                )
+
+            stable_segments = self._segments_from_stable_result(
+                result, prefer_segment_times=bool(gap_adjustment.get("applied"))
+            )
             if reference_units:
                 prealigned_reference_segments = (
                     self._reference_scene_word_segments(reference_units, stable_segments, total_duration)
@@ -2133,6 +2208,8 @@ class VRGDG_TimestampedLyricsExtractor(VRGDG_ManualLyricsExtractor_SRT_Advanced)
                 "segment_count": len(segments),
                 "segments": segments,
             }
+            if gap_adjustment.get("enabled"):
+                payload["gap_adjustment"] = gap_adjustment
 
             print(f"[TimestampedLyrics] Extraction complete: {len(segments)} segments")
             return (json.dumps(payload, ensure_ascii=False, indent=2),)

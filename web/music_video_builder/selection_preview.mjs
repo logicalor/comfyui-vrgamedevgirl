@@ -29,8 +29,17 @@ export function hasLockedVideo(segment) {
   return Boolean(segment?.video_path);
 }
 
+// A MiniMax pass-1 draft is only reusable while its scene still matches the timing it was made for.
+export function hasUsableMiniMaxDraft(segment) {
+  return Boolean(segment?.minimax_h3_draft?.id) && !segment.video_timing_invalidated;
+}
+
 export function selectedSegmentVideoPath(segment) {
   if (!segment) return "";
+  // Realigning the timeline marks a rendered scene as timed-out. Its video and history stay on the
+  // scene, but it must not be previewed, exported or stitched with the old timing until it is rendered
+  // again (a new render clears the flag through activateSegmentVideoPath).
+  if (segment.video_timing_invalidated) return "";
   if (!Array.isArray(segment.video_history)) normalizeSegmentVideoHistory(segment);
   const history = Array.isArray(segment?.video_history) ? segment.video_history : [];
   const index = Math.max(0, Math.min(history.length - 1, Number(segment?.video_history_index || 0)));

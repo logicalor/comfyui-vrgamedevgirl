@@ -22,6 +22,7 @@ function fixture(failCollection = false) {
       return {};
     },
     pushHistory: () => {}, mediaPathKey: value => value,
+    hasUsableMiniMaxDraft: scene => Boolean(scene?.minimax_h3_draft?.id) && !scene?.video_timing_invalidated,
     activateSegmentVideoPath: (scene, video) => { scene.video_path = video; },
     collectedSceneVideoFolder: () => "project/videos", syncPreview: () => {}, render: () => {},
     loadDirtyLatentBadges: () => {}, autoSaveSessionQuiet: async () => {},
@@ -60,7 +61,10 @@ test("draft completion records pass 1 and the checkpoint in session-owned scene 
 
 test("scene cards show red DRAFT only for the selected draft video", () => {
   const source = fs.readFileSync(path.join(__dirname, "../web/music_video_builder/timeline_view.mjs"), "utf8");
-  const sandbox = { document: { createElement: () => ({ style: {} }) } };
+  const sandbox = {
+    document: { createElement: () => ({ style: {} }) },
+    hasUsableMiniMaxDraft: scene => Boolean(scene?.minimax_h3_draft?.id) && !scene?.video_timing_invalidated,
+  };
   vm.createContext(sandbox);
   vm.runInContext(functionSource(source, "appendMiniMaxDraftBadge"), sandbox);
   const badges = [];
@@ -90,11 +94,13 @@ async function runBatch(renderPhase, forceVideos = false) {
     gemmaThenCreateVideoButtons: [], console,
     normalizeProjectVideoEngine: value => value, normalizeBatchScope: value => value || "all",
     ensureAudioOrOfferSilentTimeline: async () => true,
+    getJson: async () => ({ loras: [] }), assertMiniMaxLorasInstalled: () => {},
     validateRenderAllReady: () => [], miniMaxBatchReferenceProblems: () => [],
     batchTargetItems: () => segments.map((segment, index) => ({ segment, index })),
     selectedSegmentVideoPath: segment => segment.video_path,
+    hasUsableMiniMaxDraft: segment => Boolean(segment?.minimax_h3_draft?.id) && !segment?.video_timing_invalidated,
     createProgressWindow: () => ({ set: message => messages.push(message), close: () => {} }),
-    renderETAScene: () => ({}), miniMaxH3ModeForSegment: () => "reference_to_video",
+    renderETAScene: () => ({}), miniMaxH3ModeForSegment: () => "reference_to_video", miniMaxH3SettingsForSegment: () => ({}),
     sceneSlotNumber: segment => segments.indexOf(segment) + 1,
     sceneDisplayName: segment => segment.id,
     updateRenderLogSummary: () => ({ completed_scenes: 0 }), renderLogDuration: () => "0s",
@@ -113,7 +119,7 @@ async function runBatch(renderPhase, forceVideos = false) {
 
 test("Render All Drafts runs pass 1 for every target and skips stitching", async () => {
   const result = await runBatch("draft", true);
-  assert.deepEqual(result.rendered, [["draft", "draft"], ["final", "draft"]]);
+  assert.deepEqual(result.rendered, [["draft", "draft"], ["final", "draft"]], result.messages.join("\n"));
   assert.equal(result.stitched, false);
 });
 
@@ -145,11 +151,14 @@ function staleDraftSandbox() {
   const messages = [];
   const sandbox = {
     state: {}, projectInput: { value: "project" }, sceneSlotNumber: () => 1, renderList: () => {},
+    activeSegment: () => null, saveMiniMaxH3SettingsFromPanel: () => {},
+    getJson: async () => ({ loras: [] }), assertMiniMaxLorasInstalled: () => {},
     miniMaxH3SettingsForSegment: () => ({ diffusion_model_name: "fasth3_omniref_qad_nvfp4_comfy.safetensors" }),
     postJson: async () => ({
       stale_draft: true, draft_models: ["minimax_h3_ref2va_pruned_int8_convrot.safetensors"],
       current_model: "fasth3_omniref_qad_nvfp4_comfy.safetensors",
     }),
+    hasUsableMiniMaxDraft: scene => Boolean(scene?.minimax_h3_draft?.id) && !scene?.video_timing_invalidated,
     // The full render path starts here; stop it so the test only checks which path was taken.
     prepareEditedAudio: async () => { throw new Error("FULL RENDER STARTED"); },
   };

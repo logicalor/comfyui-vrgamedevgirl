@@ -9,7 +9,8 @@ function harness({ postJson, stitch } = {}) {
   const context = vm.createContext({
     toast: (message, isError) => log.push(['toast', message, Boolean(isError)]),
     showFinalVideoReadyModal: (path) => log.push(['ready', path]),
-    selectedSegmentVideoPath: (segment) => segment?.video_path || '',
+    selectedSegmentVideoPath: (segment) => (segment?.video_timing_invalidated ? '' : (segment?.video_path || '')),
+    hasUsableMiniMaxDraft: (segment) => Boolean(segment?.minimax_h3_draft?.id) && !segment?.video_timing_invalidated,
     postJson: async (url, payload) => {
       log.push(['post', url, payload]);
       return postJson(url, payload);
@@ -52,6 +53,12 @@ test('a MiniMax scene with only a draft is not ready, another engine does not ca
   assert.equal(draft.ready, false);
   assert.match(draft.reason, /Finalize the drafts to export: Scene 2/);
   assert.equal(context.exportReadiness({ projectVideoEngine: 'ltx', segments }).ready, true);
+  const invalidated = context.exportReadiness({
+    projectVideoEngine: 'minimax_h3',
+    segments: [{ video_path: 'a.mp4' }, { video_path: 'b.mp4', minimax_h3_draft: { id: 'd1' }, video_timing_invalidated: true }],
+  });
+  assert.equal(invalidated.ready, false);
+  assert.match(invalidated.reason, /Still without a video: Scene 2/);
 });
 
 test('the save dialog starts with the project folder name', () => {

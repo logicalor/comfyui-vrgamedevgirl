@@ -9,7 +9,7 @@ import { cloneFlowGptBrowserSettings, defaultI2VVideoSettings, normalizeBuilderS
 import { isRecoverableBuildGemmaError } from "./prompt_text.mjs";
 import { renderLogDuration, updateRenderLogSummary } from "./render_log.mjs";
 import { renderMissingListHtml } from "./scene_render_prep.mjs";
-import { selectedSegmentVideoPath } from "./selection_preview.mjs";
+import { hasUsableMiniMaxDraft, selectedSegmentVideoPath } from "./selection_preview.mjs";
 import { describeJobProgress, projectIdFromFolder, runServerPipeline, serverBuildBody } from "./server_pipeline.mjs";
 import { batchEmptyMessage, batchScopeLabel, normalizeBatchScope } from "./timeline_state.mjs";
 
@@ -53,7 +53,7 @@ export function createBatchRender({
   function showRenderAllMissing(progress, missing, options = {}) {
     progress.setHtml(renderMissingListHtml(missing), 100);
     const targets = batchTargetItems(normalizeBatchScope(options.sceneScope))
-      .filter(({ segment }) => options.forceVideos || (!segment.minimax_h3_draft?.id && !String(selectedSegmentVideoPath(segment) || "").trim()));
+      .filter(({ segment }) => options.forceVideos || (!hasUsableMiniMaxDraft(segment) && !String(selectedSegmentVideoPath(segment) || "").trim()));
     if (normalizeProjectVideoEngine(state.projectVideoEngine) === "minimax_h3"
       && options.renderPhase !== "finalize" && miniMaxBatchReferenceProblems(targets).length) {
       progress.setActions([{
@@ -160,8 +160,8 @@ export function createBatchRender({
       await saveSessionForSceneVideo();
       if (miniMaxProject && !finalizeDrafts) {
         const scenesAfterSave = batchTargetItems(sceneScope)
-          .filter(({ segment }) => forceVideos || Boolean(segment.minimax_h3_draft?.id) || !String(selectedSegmentVideoPath(segment) || "").trim());
-        const referenceProblems = miniMaxBatchReferenceProblems(scenesAfterSave.filter(({ segment }) => forceVideos || !segment.minimax_h3_draft?.id));
+          .filter(({ segment }) => forceVideos || hasUsableMiniMaxDraft(segment) || !String(selectedSegmentVideoPath(segment) || "").trim());
+        const referenceProblems = miniMaxBatchReferenceProblems(scenesAfterSave.filter(({ segment }) => forceVideos || !hasUsableMiniMaxDraft(segment)));
         if (referenceProblems.length) {
           throw new Error(`MiniMax reference preflight found ${referenceProblems.length} stale scene prompt${referenceProblems.length === 1 ? "" : "s"} before rendering:\n${referenceProblems.map((problem) => `- ${problem}`).join("\n")}`);
         }
@@ -173,7 +173,7 @@ export function createBatchRender({
         ? { audioPath: "", srtPath: "" }
         : await prepareSceneAudioMix(progress, "Preparing combined scene-audio track for LTX", { rtvLtx25: ltx25RtvBatch });
       const scenes = batchTargetItems(sceneScope)
-        .filter(({ segment }) => finalizeDrafts ? Boolean(segment.minimax_h3_draft?.id) : forceVideos || (miniMaxProject && Boolean(segment.minimax_h3_draft?.id)) || !String(selectedSegmentVideoPath(segment) || "").trim());
+        .filter(({ segment }) => finalizeDrafts ? hasUsableMiniMaxDraft(segment) : forceVideos || (miniMaxProject && hasUsableMiniMaxDraft(segment)) || !String(selectedSegmentVideoPath(segment) || "").trim());
       const requestedSceneCount = batchTargetItems(sceneScope).length;
       renderLog.eta_plan = scenes.map(({ segment }) => renderETAScene(segment));
       renderLog.eta_video_duration = batchTargetItems(sceneScope).reduce((sum, { segment }) => sum + Math.max(0, Number(segment.end) - Number(segment.start)), 0);
@@ -302,7 +302,7 @@ export function createBatchRender({
           progressSpan: span,
           batchLabel: `Render All ${index + 1}/${scenes.length}: ${segment.label || `Scene ${sceneIndex + 1}`}`,
           autoSaveAfter: false,
-          renderPhase: miniMaxProject && !forceVideos && segment.minimax_h3_draft?.id ? "finalize" : renderPhase,
+          renderPhase: miniMaxProject && !forceVideos && hasUsableMiniMaxDraft(segment) ? "finalize" : renderPhase,
           // Finalize was chosen for the user here, so a draft made with another model renders fresh instead.
           draftAutoFinalize: renderPhase !== "finalize",
           existingVideoAction: finalizeDrafts ? "overwrite" : forceVideos ? "backup" : "overwrite",

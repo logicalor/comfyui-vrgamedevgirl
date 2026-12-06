@@ -30,7 +30,7 @@ import { attachRefmodLabels, motionLengthWarnings, referencePayload } from "./re
 import { miniMaxDialogueOrderText } from "./minimax_prompt.mjs";
 import { applyTriggerPhrase, segmentUsesNoLipSyncPerformance } from "./prompt_text.mjs";
 import { normalizeVideoPromptOrigin, sortSegments } from "./segments.mjs";
-import { isLikelyVideoPath, selectedSegmentVideoPath } from "./selection_preview.mjs";
+import { hasUsableMiniMaxDraft, isLikelyVideoPath, selectedSegmentVideoPath } from "./selection_preview.mjs";
 import {
   activateSegmentVideoPath,
   audioChunkDuration,
@@ -422,6 +422,8 @@ export function createVideoRender({
     segment.video_folder = collected.video_folder || collectedSceneVideoFolder();
     segment.preview_mode = "video";
     segment.video_status = "done";
+    // A fresh render matches the new timing again.
+    segment.video_timing_invalidated = false;
     segment.scene_audio_render_dirty = false;
     syncPreview(segment);
     render();
@@ -509,6 +511,8 @@ export function createVideoRender({
       segment.video_cache_bust = Date.now();
       segment.video_status = "done";
       segment.preview_mode = "video";
+      // A fresh render matches the new timing again.
+      segment.video_timing_invalidated = false;
       segment.scene_audio_render_dirty = false;
       syncPreview(segment);
       render();
@@ -809,6 +813,8 @@ export function createVideoRender({
     segment.video_folder = collected.video_folder || collectedSceneVideoFolder();
     segment.preview_mode = "video";
     segment.video_status = "done";
+    // A fresh render matches the new timing again.
+    segment.video_timing_invalidated = false;
     segment.scene_audio_render_dirty = false;
     syncPreview(segment);
     render();
@@ -829,7 +835,7 @@ export function createVideoRender({
 
   async function renderMiniMaxSceneVideoWithProgress(segment, sceneIndex, progress, options = {}) {
     if (options.renderPhase === "finalize") {
-      if (!segment.minimax_h3_draft?.id) throw new Error("Render a draft for this scene before finalizing.");
+      if (!hasUsableMiniMaxDraft(segment)) throw new Error("Render a draft for this scene before finalizing. A draft made before the timing changed is not reusable.");
       const built = await postJson("/vrgdg/workflow_runner/build_minimax_h3_finalize_prompt", {
         project_folder: String(projectInput.value || state.projectFolder || "").trim(),
         draft_id: segment.minimax_h3_draft.id, scene_number: sceneSlotNumber(segment),
@@ -1491,7 +1497,7 @@ export function createVideoRender({
       return;
     }
     let existingVideoAction = "overwrite";
-    if (String(segment.video_path || "").trim()) {
+    if (String(segment.video_path || "").trim() && !segment.video_timing_invalidated) {
       existingVideoAction = await askExistingSceneVideoAction(segment, sceneIndex);
       if (existingVideoAction === "cancel") return;
     }
@@ -1561,13 +1567,13 @@ export function createVideoRender({
 
     const settings = miniMaxH3SettingsForSegment(segment);
     let renderPhase = "full";
-    if (["two_pass", "three_pass"].includes(settings.render_pass) || segment.minimax_h3_draft?.id) {
+    if (["two_pass", "three_pass"].includes(settings.render_pass) || hasUsableMiniMaxDraft(segment)) {
       renderPhase = await chooseBatchModeAction({
         title: "Render MiniMax scene", confirmLabel: "Render",
         choices: [
           { value: "full", label: "Full render", description: "Run both passes now." },
           ...(["two_pass", "three_pass"].includes(settings.render_pass) ? [{ value: "draft", label: "Render Draft — Pass 1 Only", description: "Save the lower-resolution video and its latent for review." }] : []),
-          ...(segment.minimax_h3_draft?.id ? [{ value: "finalize", label: "Finalize Draft — Pass 2 Only", description: "Reuse the saved pass-1 latent and replace the draft video." }] : []),
+          ...(hasUsableMiniMaxDraft(segment) ? [{ value: "finalize", label: "Finalize Draft — Pass 2 Only", description: "Reuse the saved pass-1 latent and replace the draft video." }] : []),
         ],
       });
       if (!renderPhase) return;
@@ -1585,7 +1591,7 @@ export function createVideoRender({
     }
 
     let existingVideoAction = "overwrite";
-    if (renderPhase !== "finalize" && String(segment.video_path || "").trim()) {
+    if (renderPhase !== "finalize" && String(segment.video_path || "").trim() && !segment.video_timing_invalidated) {
       existingVideoAction = await askExistingSceneVideoAction(segment, sceneIndex);
       if (existingVideoAction === "cancel") return;
     }

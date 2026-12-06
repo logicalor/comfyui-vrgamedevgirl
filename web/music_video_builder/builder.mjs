@@ -107,6 +107,7 @@ import { createMediaImport, installFileDropNavigationGuard } from "./media_impor
 import { createProjectFiles, wireContextFileInputs } from "./project_files.mjs";
 import { createLyricCues } from "./lyric_cues.mjs";
 import { applyLyricSectionsFromReferenceText, createLyricTranscription } from "./lyric_transcription.mjs";
+import { applyTimingWithSaveBoundary, buildAppliedState, openTimingStemsPanel, timingStemsNextOverlays } from "./timing_stems.mjs";
 import { createImageGeneration, zEnhancePayloadFromSettings } from "./image_generation.mjs";
 import { captureVideoFrameDataUrl, createTimelineActions, parseBulkTimeValue } from "./timeline_actions.mjs";
 import { createProjectActions } from "./project_actions.mjs";
@@ -219,8 +220,8 @@ export function openBuilder(node, options = {}) {
     audioInput, autoSaveControl, branchProjectButton, closeButton, exportProjectButton, fullscreenButton,
     importProjectButton, loadButton, loadLastProjectButton, loadSessionButton, loadSrtButton, menuButton,
     newProjectButton, pickAudioButton, pickSrtButton, projectInput, reviewGuideButton, saveButton,
-    saveProjectAsButton, settingsButton, srtInput, topbar, uiProfileControls, uiProfileField, videoTypeField,
-    videoTypeSelect, whatsNewMenuButton,
+    saveProjectAsButton, settingsButton, srtInput, timingStemsButton, topbar, uiProfileControls, uiProfileField,
+    videoTypeField, videoTypeSelect, whatsNewMenuButton,
   } = buildProjectControls({
     node,
   });
@@ -259,7 +260,7 @@ export function openBuilder(node, options = {}) {
     autoSaveControl, branchProjectButton, builderETAState, builderLifecycle, closeBuilderNow, closeButton,
     exportProjectButton, fullscreenButton, importProjectButton, loadLastProjectButton, loadSessionButton,
     menuButton, newProjectButton, overlay, reviewGuideButton, saveButton, saveProjectAsButton, settingsButton,
-    topbar, uiProfileField, videoTypeField, whatsNewMenuButton,
+    timingStemsButton, topbar, uiProfileField, videoTypeField, whatsNewMenuButton,
     saveSession: (...args) => saveSession(...args),
     refreshBuilder: (...args) => refreshBuilder(...args),
   });
@@ -1045,6 +1046,7 @@ export function openBuilder(node, options = {}) {
     sceneAudioGlobalTime: 0,
     sceneSelectionUsesGlobalAudio: false,
     timingFrozen: false,
+    timingStems: null,
     // Timeline scenes are locked against dragging unless this browser turned that off.
     timelineDragLocked: savedSceneDragLock(),
     srtMode: false,
@@ -2171,6 +2173,119 @@ export function openBuilder(node, options = {}) {
     render, sceneNoteButton, setGlobalPlaybackTime, state, videoNoteButton,
   });
 
+  // Vocal timing stems: extra stems that supply lyric timing only. Applying approved timing goes through
+  // the same state shape as Load SRT; the main audio and existing scene content are left alone.
+  const openTimingStemsModal = () => openTimingStemsPanel({
+    projectFolder: () => activeProjectFolderForSave?.() || projectInput.value || state.projectFolder || "",
+    getReferenceLyrics: () => String(state.lyricMapper?.source_text || ""),
+    getSegments: () => state.segments,
+    getOverlaySegments: () => state.overlaySegments,
+    getDuration: () => Number(state.audioDuration || state.duration || 0),
+    getAudioPath: () => String(state.audioPath || audioInput.value || ""),
+    onStateChange: (manifest) => { state.timingStems = manifest; },
+    applyTiming: async (result) => {
+      const applied = buildAppliedState(result, {
+        normalizeSegments: normalizeImportedSrtSegments,
+        ensureRuntimeFields: ensureSegmentRuntimeFields,
+        currentSegments: state.segments,
+      });
+      const cloneForApply = (value) => {
+        try {
+          return typeof structuredClone === "function" ? structuredClone(value) : JSON.parse(JSON.stringify(value));
+        } catch {
+          return value;
+        }
+      };
+      const snapshot = {
+        segments: cloneForApply(state.segments),
+        overlaySegments: cloneForApply(state.overlaySegments),
+        timingFrozen: state.timingFrozen,
+        srtMode: state.srtMode,
+        srtPath: state.srtPath,
+        activeId: state.activeId,
+        activeTrack: state.activeTrack,
+        duration: state.duration,
+        showTimelineLyricNotes: state.showTimelineLyricNotes,
+      };
+      const restoreSnapshot = () => {
+        state.segments = snapshot.segments;
+        state.overlaySegments = snapshot.overlaySegments;
+        state.timingFrozen = snapshot.timingFrozen;
+        state.srtMode = snapshot.srtMode;
+        state.srtPath = snapshot.srtPath;
+        state.activeId = snapshot.activeId;
+        state.activeTrack = snapshot.activeTrack;
+        state.duration = snapshot.duration;
+        state.showTimelineLyricNotes = snapshot.showTimelineLyricNotes;
+        syncOverlayTrackControls();
+        syncLyricNoteControls();
+        syncInspector();
+        render();
+      };
+      const projectFolder = activeProjectFolderForSave?.() || state.projectFolder || projectInput.value || "";
+      if (!projectFolder) throw new Error("Create or load a project before applying approved timing.");
+      return applyTimingWithSaveBoundary({
+        expectedSceneCount: applied.sceneCount,
+        applyState: () => {
+          pushHistory();
+          state.segments = applied.segments;
+          // Realign keeps the overlay track; create replaces the base timeline, so its overlays go.
+          state.overlaySegments = timingStemsNextOverlays(result, state.overlaySegments);
+          state.timingFrozen = applied.timingFrozen;
+          state.srtMode = applied.srtMode;
+          if (applied.srtPath) state.srtPath = applied.srtPath;
+          state.showTimelineLyricNotes = true;
+          state.activeTrack = "base";
+          state.activeId = state.segments[0]?.id || state.activeId;
+          state.duration = Math.max(
+            Number(state.duration || 0),
+            ...state.segments.map((segment) => Number(segment.end || 0)),
+          );
+          syncLyricNoteControls();
+          syncInspector();
+          render();
+          return { sceneCount: applied.sceneCount };
+        },
+        restoreState: restoreSnapshot,
+        saveSession: () => saveSession({ quiet: true, throwOnError: true, deferDerived: true }),
+        commitSrt: () => postJson("/vrgdg/music_builder/timing_stems/commit_srt", {
+          project_folder: projectFolder,
+          audio_path: String(state.audioPath || audioInput.value || ""),
+          main_audio_duration_seconds: Number(state.audioDuration || state.duration || 0),
+        }, 120000),
+        rollbackSession: async () => {
+          try {
+            await saveSession({ quiet: true, throwOnError: true, deferDerived: true });
+            return "";
+          } catch (error) {
+            return String(error?.message || error);
+          }
+        },
+        onCommitted: (committed) => {
+          state.srtPath = committed?.srt_path || state.srtPath;
+          setWidgetValue(node, "srt_path", state.srtPath);
+        },
+        runDerived: async () => {
+          await syncPromptJsonFromSegments("approved vocal timing");
+          await syncI2VMotionJsonFromSegments("approved vocal timing");
+          const lyricPath = projectLyricNotesPath();
+          if (lyricPath) await syncLyricAndSubjectNoteFiles("approved vocal timing");
+        },
+        invalidateLatents: async () => {
+          // A realigned scene's old video no longer matches its timing. The media and history stay; the
+          // latent built from that render is removed through the Builder's existing latent route.
+          for (const sceneId of applied.invalidatedVideoIds) {
+            const scene = state.segments.find((item) => String(item?.id) === String(sceneId));
+            if (scene) await deleteStaleSceneLatents(scene);
+          }
+          syncLyricNoteControls();
+          syncInspector();
+          render();
+        },
+      });
+    },
+  });
+
   const {
     applyIngredientsReferenceMappings, applyIngredientsSheetForSceneIfMapped, applyLyricMapperToSegments,
     autoMapIngredientsSheets, buildIdLoraPromptForScene, idLoraSceneContext, ingredientsSheetForSegment,
@@ -3129,7 +3244,7 @@ export function openBuilder(node, options = {}) {
     openBulkSegmentsModal, openGemmaRunnerModal, openLyricMappingWorkflowModal, openPromptOptionsModal,
     openReferenceBuilderTargetChooser, openRenderLogModal, openSceneAudioOptionsButton, openSceneOptions,
     openSettingsModal, openSnapSceneEdgeMenu, openStitchPreviewModal, openStoryboardBuilderFromProject,
-    openStoryBuilder, openWhatsNewModal, openWizardFromBuilder, overlayTrackHintButton,
+    openStoryBuilder, openTimingStemsModal, openWhatsNewModal, openWizardFromBuilder, overlayTrackHintButton,
     overlayTrackToggleButton, pauseTimelineForEditing, pickAudioButton, pickIdLoraReferenceAudioButton,
     pickSrtButton, projectAudioFileInput, projectSrtFileInput, promptCreatorButton, promptOptionsButton, redo,
     redoButton, renderAllButton, renderImageSlideshowPreview, renderLogButton, requireActiveSegment,
@@ -3139,7 +3254,7 @@ export function openBuilder(node, options = {}) {
     slideshowPreviewButton, snapSceneEdgeButton, splitActiveSceneAtPlayhead, splitSceneButton, state,
     stitchPreviewButton, stopCurrentWorkflow, stopWorkflowButton, storyboardBuilderButton,
     syncGlobalAudioModeControls, syncTimelineTrimModeButton, syncVideoTypeControl, textGemmaRunnerPayload,
-    toggleOverlayTrack, undo,
+    timingStemsButton, toggleOverlayTrack, undo,
     undoButton, updateAudioScrubbers, updatePromptRunnerButtonLabels, updateStatus, updateStatusAction,
     updateV10Button, updateV10HintButton, updateWhatsNewAction, videoTypeSelect, whatsNewMenuButton,
     wizardButton, zEnhanceAllButton, zEnhanceAllToolButton, zImageAllButton,
