@@ -1,5 +1,6 @@
 """Vocal timing stems: upload metadata, SRT generation and validation, line-by-line approval and apply."""
 
+import ast
 import hashlib
 import importlib
 import json
@@ -41,6 +42,8 @@ def _load_modules():
 
 
 timing_stems, builder_audio = _load_modules()
+whisperx_alignment = importlib.import_module("vrgdg_timing_pkg.general.whisperx_alignment")
+ROUTES_SOURCE = (ROOT / "builder" / "routes.py").read_text(encoding="utf-8")
 
 
 def write_wav(path, seconds=1.0, rate=44100, value=b"\x01\x00\x02\x00"):
@@ -1359,6 +1362,263 @@ class RefineAtomicityTests(TimingStemTestCase):
                 timing_stems.apply_refine_result(self.apply_payload())
         self.assert_files_and_approval_unchanged()
         self.assert_retry_succeeds()
+
+
+class FakeWhisperX(types.ModuleType):
+    """A stand-in ``whisperx`` module: records calls and returns configured local words."""
+
+    def __init__(self, words=None):
+        super().__init__("whisperx")
+        self.words = words if words is not None else [("second", 0.4, 0.8, 0.9), ("line", 0.9, 1.2, 0.9)]
+        self.loads = 0
+        self.aligns = 0
+        self.audio_loads = 0
+        self.last_transcript = None
+
+    def load_align_model(self, language_code, device, model_name=None, model_dir=None):
+        self.loads += 1
+        return object(), {"language": language_code, "type": "torchaudio", "dictionary": {"a": 1, "b": 2}}
+
+    def load_audio(self, path):
+        self.audio_loads += 1
+        return [0.0] * 16000
+
+    def align(self, transcript, model, metadata, audio, device, **kwargs):
+        self.aligns += 1
+        self.last_transcript = transcript
+        words = [{"word": text, "start": start, "end": end, "score": score} for text, start, end, score in self.words]
+        return {
+            "segments": [{
+                "start": transcript[0]["start"],
+                "end": transcript[0]["end"],
+                "text": transcript[0]["text"],
+                "words": words,
+            }],
+            "word_segments": words,
+        }
+
+
+class WhisperXLazyImportTests(unittest.TestCase):
+    def test_the_helper_has_no_top_level_torch_or_whisperx_import(self):
+        tree = ast.parse(Path(whisperx_alignment.__file__).read_text(encoding="utf-8"))
+        imported = set()
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                imported.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module.split(".")[0])
+        self.assertNotIn("torch", imported)
+        self.assertNotIn("torchaudio", imported)
+        self.assertNotIn("whisperx", imported)
+
+    def test_a_missing_package_raises_a_clear_no_deps_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            crop = write_wav(os.path.join(tmp, "crop.wav"), 1.0)
+            whisperx_alignment.clear_align_model_cache()
+            with patch.dict(sys.modules, {"whisperx": None}):
+                with self.assertRaises(RuntimeError) as caught:
+                    whisperx_alignment.align_reference_line(crop, "hello world", crop_duration=1.0)
+        message = str(caught.exception)
+        self.assertIn("WhisperX alignment is unavailable", message)
+        self.assertIn("--no-deps whisperx==3.8.6", message)
+
+    def test_availability_does_not_require_the_package(self):
+        availability = whisperx_alignment.whisperx_availability()
+        self.assertEqual(availability["engine"], "whisperx")
+        self.assertEqual(availability["alignment_model"], "WAV2VEC2_ASR_BASE_960H")
+        self.assertIn("available", availability)
+        self.assertEqual(availability["device"], os.environ.get("VRGDG_WHISPERX_DEVICE") or "cpu")
+
+    def test_environment_sets_device_and_model_directory(self):
+        with patch.dict(os.environ, {"VRGDG_WHISPERX_DEVICE": "cuda:1", "VRGDG_WHISPERX_MODEL_DIR": "/models/wx"}):
+            self.assertEqual(whisperx_alignment.whisperx_device(), "cuda:1")
+            self.assertEqual(whisperx_alignment.whisperx_model_dir(), "/models/wx")
+        with patch.dict(os.environ, {"VRGDG_WHISPERX_DEVICE": "", "VRGDG_WHISPERX_MODEL_DIR": ""}):
+            self.assertEqual(whisperx_alignment.whisperx_device(), "cpu")
+            self.assertIsNone(whisperx_alignment.whisperx_model_dir())
+
+
+class WhisperXAlignmentHelperTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.crop = write_wav(os.path.join(self._tmp.name, "crop.wav"), 3.0)
+        self.fake = FakeWhisperX()
+        whisperx_alignment.clear_align_model_cache()
+        patcher = patch.dict(sys.modules, {"whisperx": self.fake})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(whisperx_alignment.clear_align_model_cache)
+
+    def test_alignment_returns_words_and_scores_and_caches_the_model(self):
+        first = whisperx_alignment.align_reference_line(self.crop, "second line", crop_duration=3.0)
+        second = whisperx_alignment.align_reference_line(self.crop, "second line", crop_duration=3.0)
+        self.assertEqual(self.fake.loads, 1)
+        self.assertEqual(self.fake.aligns, 2)
+        self.assertEqual(self.fake.audio_loads, 2)
+        self.assertEqual([word["text"] for word in first["words"]], ["second", "line"])
+        self.assertEqual([word["score"] for word in first["words"]], [0.9, 0.9])
+        self.assertEqual(first["model_metadata"]["dictionary_size"], 2)
+        self.assertNotIn("dictionary", first["model_metadata"])
+        self.assertEqual(second["alignment_model"], "WAV2VEC2_ASR_BASE_960H")
+        self.assertEqual(first["device"], "cpu")
+        self.assertEqual(self.fake.last_transcript, [{"start": 0.0, "end": 3.0, "text": "second line"}])
+
+    def test_empty_text_or_missing_audio_is_rejected_before_loading(self):
+        with self.assertRaisesRegex(ValueError, "lyric line"):
+            whisperx_alignment.align_reference_line(self.crop, "   ")
+        with self.assertRaisesRegex(ValueError, "not found"):
+            whisperx_alignment.align_reference_line(os.path.join(self._tmp.name, "missing.wav"), "text")
+        self.assertEqual(self.fake.loads, 0)
+
+    def test_missing_word_times_are_counted_not_guessed(self):
+        self.fake.words = [("second", 0.4, 0.8, 0.9), ("line", None, None, None)]
+        result = whisperx_alignment.align_reference_line(self.crop, "second line", crop_duration=3.0)
+        self.assertEqual([word["text"] for word in result["words"]], ["second"])
+        self.assertEqual(result["dropped_words"], 1)
+
+
+class WhisperXCandidateTests(TimingStemTestCase):
+    def setUp(self):
+        super().setUp()
+        self.stem_audio = write_wav(os.path.join(self._tmp.name, "long_vocal.wav"), 5.0)
+        self.stem = self.add_stem(source=self.stem_audio)
+        self.add_timing(self.stem["id"])
+        self.fake = FakeWhisperX()
+        whisperx_alignment.clear_align_model_cache()
+        patcher = patch.dict(sys.modules, {"whisperx": self.fake})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(whisperx_alignment.clear_align_model_cache)
+
+    def candidate(self, line=2, **extra):
+        return timing_stems.whisperx_refine_candidate({
+            "project_folder": self.project,
+            "stem_id": self.stem["id"],
+            "line": line,
+            "expected_source_hash": self.stem["source_hash"],
+            **extra,
+        })
+
+    def accept_payload(self, candidate):
+        return {
+            "project_folder": self.project,
+            "stem_id": candidate["stem_id"],
+            "line": candidate["line"],
+            "crop_path": candidate["crop_path"],
+            "crop_token": candidate["crop_token"],
+            "crop_sha256": candidate["crop_sha256"],
+            "crop_start": candidate["crop_start"],
+            "crop_end": candidate["crop_end"],
+            "reference_lyric": candidate["reference_lyric"],
+            "expected_source_hash": candidate["expected_source_hash"],
+            "expected_srt_hash": candidate["expected_srt_hash"],
+            "expected_cue": candidate["expected_cue"],
+            "payload": candidate["payload"],
+            "engine": candidate["engine"],
+            "alignment_model": candidate["alignment_model"],
+            "settings": {"refinement": True, "engine": "whisperx", "alignment_model": candidate["alignment_model"]},
+            "duration_seconds": candidate["crop_duration_seconds"],
+        }
+
+    def test_candidate_maps_local_words_to_the_full_song_and_warns_on_scores(self):
+        self.fake.words = [("second", 0.4, 0.8, 0.2), ("line", 0.9, 1.2, 0.9)]
+        candidate = self.candidate(2)
+        self.assertTrue(candidate["ok"])
+        self.assertEqual(candidate["engine"], "whisperx")
+        self.assertEqual(candidate["alignment_model"], "WAV2VEC2_ASR_BASE_960H")
+        self.assertEqual(candidate["device"], "cpu")
+        self.assertEqual(candidate["crop_start"], 1.7)
+        self.assertEqual(candidate["old"], {"start": 2.2, "end": 3.8})
+        self.assertEqual(candidate["candidate"], {"start": 2.1, "end": 2.9})
+        self.assertEqual([(word["text"], word["start"], word["end"]) for word in candidate["words"]], [
+            ("second", 2.1, 2.5), ("line", 2.6, 2.9),
+        ])
+        self.assertEqual(candidate["word_scores"], [0.2, 0.9])
+        self.assertAlmostEqual(candidate["mean_word_score"], 0.55, places=3)
+        self.assertEqual(candidate["min_word_score"], 0.2)
+        self.assertEqual(candidate["payload"]["segments"][0]["text"], "second line")
+        self.assertEqual(candidate["payload"]["segments"][0]["start"], 0.4)
+        self.assertEqual(candidate["payload"]["segments"][0]["words"][0]["score"], 0.2)
+        self.assertTrue(candidate["estimated"])
+        self.assertFalse(candidate["exact"])
+        self.assertFalse(candidate["applies_automatically"])
+        self.assertTrue(candidate["requires_accept"])
+        self.assertTrue(any("scored below 0.50" in warning for warning in candidate["warnings"]))
+        self.assertTrue(any("mean word score" in warning for warning in candidate["warnings"]))
+        self.assertFalse(any("outside the prepared crop" in warning for warning in candidate["warnings"]))
+        self.assertEqual(len(candidate["conflicts"]), 1)
+        self.assertTrue(any("moved more than 0.15s" in warning for warning in candidate["warnings"]))
+
+    def test_a_candidate_does_not_change_the_srt_word_payload_manifest_or_approval(self):
+        self.approve(self.stem["id"])
+        timing = timing_stems.load_manifest(self.project)["stems"][0]["timing"]
+        with open(timing["srt_path"], "rb") as handle:
+            srt_before = handle.read()
+        with open(timing["words_path"], "rb") as handle:
+            words_before = handle.read()
+        manifest_before = json.dumps(timing_stems.load_manifest(self.project), sort_keys=True)
+        self.candidate(2)
+        with open(timing["srt_path"], "rb") as handle:
+            self.assertEqual(handle.read(), srt_before)
+        with open(timing["words_path"], "rb") as handle:
+            self.assertEqual(handle.read(), words_before)
+        self.assertEqual(json.dumps(timing_stems.load_manifest(self.project), sort_keys=True), manifest_before)
+        self.assertFalse(timing_stems.load_manifest(self.project)["approval"].get("stale"))
+
+    def test_accept_uses_the_existing_binding_and_preserves_scores(self):
+        self.approve(self.stem["id"])
+        candidate = self.candidate(2)
+        applied = timing_stems.apply_refine_result(self.accept_payload(candidate))
+        self.assertTrue(applied["applied"])
+        self.assertEqual(applied["refined"], {"start": 2.1, "end": 2.9})
+        self.assertEqual(applied["engine"], "whisperx")
+        self.assertEqual(applied["word_scores"], [0.9, 0.9])
+        manifest = timing_stems.load_manifest(self.project)
+        timing = manifest["stems"][0]["timing"]
+        refinement = timing["refinements"][-1]
+        self.assertEqual(refinement["engine"], "whisperx")
+        self.assertEqual(refinement["alignment_model"], "WAV2VEC2_ASR_BASE_960H")
+        self.assertEqual(refinement["word_scores"], [0.9, 0.9])
+        with open(timing["words_path"], "r", encoding="utf-8") as handle:
+            stored = json.load(handle)
+        merged = next(segment for segment in stored["segments"] if segment["text"] == "second line")
+        self.assertEqual([word.get("score") for word in merged["words"]], [0.9, 0.9])
+        self.assertTrue(manifest["approval"].get("stale"))
+
+    def test_accept_still_rejects_a_changed_srt_revision(self):
+        candidate = self.candidate(2)
+        timing = timing_stems.load_manifest(self.project)["stems"][0]["timing"]
+        with open(timing["srt_path"], "a", encoding="utf-8") as handle:
+            handle.write("\n")
+        with self.assertRaisesRegex(ValueError, "changed while this refinement was queued"):
+            timing_stems.apply_refine_result(self.accept_payload(candidate))
+
+    def test_a_candidate_that_misses_words_or_text_is_reported_for_review(self):
+        self.fake.words = [("first", 0.4, 0.8, 0.9)]
+        candidate = self.candidate(2)
+        self.assertTrue(candidate["ok"])
+        self.assertTrue(any("aligned 1 word(s) but the saved line has 2" in warning for warning in candidate["warnings"]))
+        self.assertTrue(any("do not spell the saved line" in warning for warning in candidate["warnings"]))
+
+    def test_a_word_outside_the_crop_is_warned_and_still_never_applied(self):
+        self.fake.words = [("second", 2.5, 2.8, 0.9), ("line", 2.9, 3.2, 0.9)]
+        candidate = self.candidate(2)
+        self.assertTrue(any("outside the prepared crop" in warning for warning in candidate["warnings"]))
+
+    def test_the_state_exposes_the_engines_and_availability_without_torch(self):
+        state = timing_stems.timing_stems_state({"project_folder": self.project})
+        self.assertEqual(state["refinement_engines"], ["stable-ts", "whisperx"])
+        self.assertEqual(state["whisperx"]["engine"], "whisperx")
+        self.assertIn("available", state["whisperx"])
+        self.assertEqual(state["whisperx"]["alignment_model"], "WAV2VEC2_ASR_BASE_960H")
+
+    def test_the_route_is_registered_and_runs_the_candidate_off_the_event_loop(self):
+        self.assertIn(
+            '@server_instance.routes.post("/vrgdg/music_builder/timing_stems/refine_whisperx")',
+            ROUTES_SOURCE,
+        )
+        self.assertIn("asyncio.to_thread(whisperx_refine_candidate, payload)", ROUTES_SOURCE)
 
 
 if __name__ == "__main__":

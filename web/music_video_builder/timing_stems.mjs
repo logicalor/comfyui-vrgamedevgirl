@@ -16,6 +16,14 @@ export const TIMING_STEM_ROLES = [
 export const TIMING_STEM_MODEL = "large-v3";
 export const TIMING_STEM_MODEL_OPTIONS = ["large-v3", "large-v2", "medium", "small", "base", "tiny"];
 export const TIMING_STEM_ENGINE = "stable-ts";
+export const TIMING_STEM_REFINEMENT_ENGINES = [
+  { value: "stable-ts", label: "Stable-ts (Whisper)" },
+  { value: "whisperx", label: "WhisperX (wav2vec2 phoneme)" },
+];
+export const TIMING_STEM_DEFAULT_REFINEMENT_ENGINE = "stable-ts";
+export const TIMING_STEM_WHISPERX_ENGINE = "whisperx";
+export const TIMING_STEM_WHISPERX_ALIGNMENT_MODEL = "WAV2VEC2_ASR_BASE_960H";
+export const TIMING_STEM_WHISPERX_NOTE = "WhisperX aligns the exact saved lyric text with a wav2vec2 phoneme model. It does not use the selected Whisper checkpoint. It returns review candidates only; nothing is applied automatically.";
 export const TIMING_STEM_ESTIMATED_NOTE = "Estimated from Stable-ts word timings. Review and approve before applying.";
 export const TIMING_STEM_REFINE_DEFAULT_PADDING = 0.5;
 export const TIMING_STEM_REFINE_MIN_PADDING = 0.25;
@@ -103,6 +111,161 @@ export function timingStemRefineApplyPayload({
     duration_seconds: Number(durationSeconds || 0),
   };
 }
+
+export function normalizeRefinementEngine(value) {
+  const text = String(value || "").trim().toLowerCase();
+  return TIMING_STEM_REFINEMENT_ENGINES.some((item) => item.value === text)
+    ? text
+    : TIMING_STEM_DEFAULT_REFINEMENT_ENGINE;
+}
+
+// Request body for POST .../timing_stems/refine_whisperx. It reuses the prepared crop binding from the
+// existing preparation route; the server prepares the crop itself, so only the line, padding and source
+// hash are sent. An empty device lets the server use VRGDG_WHISPERX_DEVICE or CPU.
+export function timingStemWhisperxCandidatePayload({
+  stemId, line, padding, expectedSourceHash, device, alignmentModel, language,
+} = {}) {
+  return {
+    stem_id: String(stemId || ""),
+    line: Number(line),
+    padding_seconds: refinePaddingSeconds(padding),
+    expected_source_hash: String(expectedSourceHash || ""),
+    alignment_model: String(alignmentModel || TIMING_STEM_WHISPERX_ALIGNMENT_MODEL),
+    alignment_language: String(language || "en"),
+    device: String(device || ""),
+  };
+}
+
+// Accept reuses the existing refinement writer, so a WhisperX word payload goes through the same source
+// hash, SRT revision, crop token and crop hash checks as a Stable-ts result. It never writes by itself.
+export function timingStemWhisperxAcceptPayload(candidate = {}) {
+  const alignmentModel = String(candidate.alignment_model || TIMING_STEM_WHISPERX_ALIGNMENT_MODEL);
+  return {
+    ...timingStemRefineApplyPayload({
+      stemId: candidate.stem_id,
+      line: candidate.line,
+      cropPath: candidate.crop_path,
+      cropToken: candidate.crop_token,
+      cropSha256: candidate.crop_sha256,
+      cropStart: candidate.crop_start,
+      cropEnd: candidate.crop_end,
+      referenceLyric: candidate.reference_lyric,
+      expectedSourceHash: candidate.expected_source_hash,
+      expectedSrtHash: candidate.expected_srt_hash,
+      expectedCue: candidate.expected_cue,
+      payload: candidate.payload,
+      modelName: alignmentModel,
+      settings: {
+        refinement: true,
+        engine: TIMING_STEM_WHISPERX_ENGINE,
+        alignment_model: alignmentModel,
+        adjust_gaps: false,
+      },
+      durationSeconds: candidate.crop_duration_seconds,
+    }),
+    engine: TIMING_STEM_WHISPERX_ENGINE,
+    alignment_model: alignmentModel,
+    word_scores: Array.isArray(candidate.word_scores) ? candidate.word_scores : [],
+  };
+}
+
+// Accepting another line changes the SRT hash. Re-preparing gives an unaccepted candidate a fresh
+// server-issued crop/token/revision without rerunning WhisperX. Its exact line must be unchanged:
+// a manual edit or external timing change invalidates the old alignment instead of rebinding it.
+export function timingStemRebindWhisperxCandidate(candidate = {}, prepared = {}) {
+  const before = candidate.expected_cue || {};
+  const after = prepared.expected_cue || {};
+  const unchanged = Number(candidate.line) === Number(prepared.line)
+    && String(candidate.reference_lyric || "") === String(prepared.reference_lyric || "")
+    && String(before.text || "") === String(after.text || "")
+    && Math.abs(Number(before.start) - Number(after.start)) <= 0.001
+    && Math.abs(Number(before.end) - Number(after.end)) <= 0.001;
+  if (!unchanged) {
+    throw new Error(`Line ${candidate.line} changed after its WhisperX candidate was prepared. Generate a new candidate.`);
+  }
+  return { ...candidate, ...prepared, payload: candidate.payload };
+}
+
+// Candidates stay in the panel until the person accepts or rejects them. These store helpers never
+// touch the server: Reject only drops the entry, and the SRT/word payload stay as they were.
+export function timingStemCandidateStore() {
+  return {};
+}
+
+export function timingStemStoreCandidate(store, stemId, entry) {
+  const next = { ...(store && typeof store === "object" ? store : {}) };
+  const key = String(stemId || "");
+  const line = Number(entry?.line ?? entry?.candidate?.line ?? 0);
+  const existing = Array.isArray(next[key]) ? next[key] : [];
+  next[key] = [...existing.filter((item) => Number(item?.line) !== line), entry]
+    .sort((left, right) => Number(left?.line) - Number(right?.line));
+  return next;
+}
+
+export function timingStemRejectCandidate(store, stemId, line) {
+  const next = { ...(store && typeof store === "object" ? store : {}) };
+  const key = String(stemId || "");
+  const wanted = Number(line);
+  next[key] = (Array.isArray(next[key]) ? next[key] : []).filter((item) => Number(item?.line) !== wanted);
+  return next;
+}
+
+export function timingStemCandidatesFor(store, stemId) {
+  const key = String(stemId || "");
+  const list = store && typeof store === "object" && Array.isArray(store[key]) ? store[key] : [];
+  return [...list].sort((left, right) => Number(left?.line) - Number(right?.line));
+}
+
+function timingStemSeconds(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number.toFixed(3) : "?";
+}
+
+// Old vs candidate full-song timing, every word's time and score, and the score warnings. Accept and
+// Reject stay explicit; the text always says the candidate is estimated and has not been applied.
+export function timingStemWhisperxCandidateNotice(candidate = {}) {
+  const lines = [];
+  const number = Number(candidate.line || 0);
+  const old = candidate.old || {};
+  const next = candidate.candidate || {};
+  lines.push(
+    `Line ${number} WhisperX candidate: ${timingStemSeconds(old.start)}-${timingStemSeconds(old.end)}s `
+    + `becomes ${timingStemSeconds(next.start)}-${timingStemSeconds(next.end)}s (full song).`,
+  );
+  lines.push(
+    `Engine: WhisperX ${candidate.alignment_model || TIMING_STEM_WHISPERX_ALIGNMENT_MODEL} `
+    + `(${candidate.device || "cpu"}). It aligns the exact saved lyric text and ignores the selected Whisper checkpoint.`,
+  );
+  const words = Array.isArray(candidate.words) ? candidate.words : [];
+  if (words.length) {
+    lines.push(
+      "Words: " + words.map((word) => {
+        const score = Number(word?.score);
+        const scoreText = word?.score === null || word?.score === undefined || !Number.isFinite(score)
+          ? "no score"
+          : score.toFixed(3);
+        return `"${String(word?.text || "")}" ${timingStemSeconds(word?.start)}-${timingStemSeconds(word?.end)}s (${scoreText})`;
+      }).join(" | "),
+    );
+  }
+  const mean = candidate.mean_word_score === null || candidate.mean_word_score === undefined
+    ? NaN : Number(candidate.mean_word_score);
+  const lowest = candidate.min_word_score === null || candidate.min_word_score === undefined
+    ? NaN : Number(candidate.min_word_score);
+  if (Number.isFinite(mean) || Number.isFinite(lowest)) {
+    lines.push(
+      `Word confidence: mean ${Number.isFinite(mean) ? mean.toFixed(3) : "?"}`
+      + `, lowest ${Number.isFinite(lowest) ? lowest.toFixed(3) : "?"}.`,
+    );
+  } else {
+    lines.push("Word confidence: no scores returned.");
+  }
+  const warnings = Array.isArray(candidate.warnings) ? candidate.warnings : [];
+  warnings.forEach((warning) => lines.push(String(warning)));
+  lines.push("Estimated, never exact. Accept applies this candidate through the existing refinement and makes any approval stale; Reject discards it and changes nothing.");
+  return lines;
+}
+
 
 // Human-readable old vs refined line for the panel. Always says the timing is estimated and flags
 // differences over the review threshold; nothing is called exact.
@@ -509,6 +672,8 @@ export function openTimingStemsPanel(options = {}) {
     refineAdjustGaps: false,
     refineResults: {},
     refiningStemId: "",
+    refineEngine: TIMING_STEM_DEFAULT_REFINEMENT_ENGINE,
+    whisperxCandidates: timingStemCandidateStore(),
   };
 
   const backdrop = document.createElement("div");
@@ -783,6 +948,101 @@ export function openTimingStemsPanel(options = {}) {
     toast(message, failed.length > 0);
   }
 
+  async function collectWhisperxCandidates(stem, lineNumbers, padding) {
+    const results = [];
+    for (const line of lineNumbers) {
+      try {
+        setStatus(`Aligning line ${line} with WhisperX...`);
+        const candidate = await postJson("/vrgdg/music_builder/timing_stems/refine_whisperx", {
+          project_folder: projectFolder,
+          ...timingStemWhisperxCandidatePayload({
+            stemId: stem.id,
+            line,
+            padding,
+            expectedSourceHash: stem.source_hash,
+          }),
+        }, 300000);
+        results.push({ line, ok: true, candidate });
+      } catch (error) {
+        results.push({ line, ok: false, error: String(error?.message || error) });
+      }
+    }
+    let store = view.whisperxCandidates;
+    for (const entry of results) store = timingStemStoreCandidate(store, stem.id, entry);
+    view.whisperxCandidates = store;
+    setStatus("");
+    render();
+    const aligned = results.filter((entry) => entry.ok);
+    const failed = results.filter((entry) => !entry.ok);
+    const message = [
+      aligned.length
+        ? `${aligned.length} WhisperX candidate(s) for ${stem.label || stem.id}. Review each one and Accept or Reject it; nothing was applied.`
+        : "",
+      failed.length
+        ? `${failed.length} line(s) could not be aligned: ${failed.map((entry) => `line ${entry.line}: ${entry.error}`).join("; ")}`
+        : "",
+    ].filter(Boolean).join("\n");
+    toast(message, failed.length > 0);
+  }
+
+  async function acceptWhisperxCandidate(stem, entry) {
+    const candidate = entry?.candidate;
+    if (!candidate) return;
+    try {
+      setStatus(`Applying the WhisperX candidate for line ${candidate.line}...`);
+      const applied = await postJson("/vrgdg/music_builder/timing_stems/refine_apply", {
+        project_folder: projectFolder,
+        ...timingStemWhisperxAcceptPayload(candidate),
+      }, 120000);
+      const remaining = timingStemCandidatesFor(view.whisperxCandidates, stem.id)
+        .filter((item) => item?.ok && item.candidate && Number(item.candidate.line) !== Number(candidate.line));
+      let store = timingStemRejectCandidate(view.whisperxCandidates, stem.id, candidate.line);
+      const refreshErrors = [];
+      for (const item of remaining) {
+        const pending = item.candidate;
+        try {
+          setStatus(`Rebinding the WhisperX candidate for line ${pending.line} to the updated SRT...`);
+          const prepared = await postJson("/vrgdg/music_builder/timing_stems/refine_prepare", {
+            project_folder: projectFolder,
+            ...timingStemRefinePreparePayload({
+              stemId: stem.id,
+              line: pending.line,
+              padding: pending.padding_seconds,
+              expectedSourceHash: pending.expected_source_hash,
+            }),
+          }, 120000);
+          const rebound = timingStemRebindWhisperxCandidate(pending, prepared);
+          store = timingStemStoreCandidate(store, stem.id, { line: pending.line, ok: true, candidate: rebound });
+        } catch (error) {
+          const message = `Line ${pending.line} needs a new WhisperX candidate: ${String(error?.message || error)}`;
+          refreshErrors.push(message);
+          store = timingStemStoreCandidate(store, stem.id, { line: pending.line, ok: false, error: message });
+        }
+      }
+      view.whisperxCandidates = store;
+      setStatus("");
+      await loadState();
+      const warnings = Array.isArray(applied.warnings) ? applied.warnings : [];
+      toast(
+        `Accepted the WhisperX candidate for line ${candidate.line}. The timing is still estimated, and any existing approval is stale until you approve it again.`
+        + (remaining.length ? `\nRe-prepared ${remaining.length - refreshErrors.length} remaining candidate(s) for the updated SRT; their alignments were not rerun.` : "")
+        + (warnings.length ? `\n${warnings.join("\n")}` : "")
+        + (refreshErrors.length ? `\n${refreshErrors.join("\n")}` : ""),
+        refreshErrors.length > 0,
+      );
+    } catch (error) {
+      setStatus("");
+      toast(String(error?.message || error), true);
+    }
+  }
+
+  function rejectWhisperxCandidate(stem, entry) {
+    const line = Number(entry?.line ?? entry?.candidate?.line);
+    view.whisperxCandidates = timingStemRejectCandidate(view.whisperxCandidates, stem.id, line);
+    toast(`Discarded the WhisperX candidate for line ${line}. The SRT and word timings were not changed.`);
+    render();
+  }
+
   async function saveEditedSrt(stem) {
     try {
       await postJson("/vrgdg/music_builder/timing_stems/review", {
@@ -883,6 +1143,16 @@ export function openTimingStemsPanel(options = {}) {
   function render() {
     body.replaceChildren();
     const data = view.data || {};
+    const whisperxState = data.whisperx && typeof data.whisperx === "object" ? data.whisperx : {};
+    const whisperxAvailable = whisperxState.available !== false;
+    const whisperxAvailabilityNote = whisperxAvailable
+      ? `WhisperX ${whisperxState.version ? `${whisperxState.version} ` : ""}is available; alignment model ${whisperxState.alignment_model || TIMING_STEM_WHISPERX_ALIGNMENT_MODEL} on ${whisperxState.device || "cpu"}. The first use downloads the model.`
+      : `WhisperX is not installed, so WhisperX candidates are unavailable. ${whisperxState.install_hint || "pip install --no-deps whisperx==3.8.6 nltk"}`;
+    const refinementEngineOptions = TIMING_STEM_REFINEMENT_ENGINES.map((engine) => (
+      engine.value === TIMING_STEM_WHISPERX_ENGINE && !whisperxAvailable
+        ? { value: engine.value, label: `${engine.label} — not installed` }
+        : engine
+    ));
     body.append(note(
       `${TIMING_STEM_ESTIMATED_NOTE}\nThe main project audio stays the render and final-mux source. `
       + "Adding a stem, generating timing or applying it never replaces the main audio, and existing scene prompts, references and media are kept.",
@@ -1034,6 +1304,12 @@ export function openTimingStemsPanel(options = {}) {
         const refineTitle = document.createElement("div");
         refineTitle.textContent = "Refine selected lines (local second pass)";
         refineTitle.style.cssText = "font-size:12px;font-weight:800;color:#bae6fd;";
+        const engineSelect = makeSelect(refinementEngineOptions, view.refineEngine);
+        engineSelect.addEventListener("change", () => {
+          view.refineEngine = normalizeRefinementEngine(engineSelect.value);
+          render();
+        });
+        const whisperxMode = view.refineEngine === TIMING_STEM_WHISPERX_ENGINE;
         const refineLineInput = makeInput(view.refineInputs[String(stem.id)] || "");
         refineLineInput.placeholder = "1-based SRT line numbers, e.g. 2, 5-7";
         refineLineInput.addEventListener("input", () => { view.refineInputs[String(stem.id)] = refineLineInput.value; });
@@ -1044,13 +1320,15 @@ export function openTimingStemsPanel(options = {}) {
         refinePaddingInput.addEventListener("input", () => { view.refinePadding = refinePaddingSeconds(refinePaddingInput.value); });
         const refineGapControl = makeCheckbox("Adjust gap timings during refinement (optional)", view.refineAdjustGaps);
         refineGapControl.input.addEventListener("change", () => { view.refineAdjustGaps = refineGapControl.input.checked; });
-        const refineButton = makeButton("Refine selected lines", "primary");
+        const refineButton = makeButton(whisperxMode ? "Get WhisperX candidates" : "Refine selected lines", "primary");
         refineButton.disabled = view.refiningStemId === String(stem.id) || timingStemNeedsRegeneration(stem);
         refineButton.title = refineButton.disabled
           ? (timingStemNeedsRegeneration(stem)
             ? "Generate this stem's timing again before refining its lines."
             : "Refinement is already running for this stem.")
-          : "Re-run the selected saved lyric lines from a padded crop of this stem's audio.";
+          : (whisperxMode
+            ? "Align the selected saved lyric lines on padded crops and show review candidates. Nothing is applied."
+            : "Re-run the selected saved lyric lines from a padded crop of this stem's audio.");
         refineButton.onclick = async () => {
           let lines;
           let padding;
@@ -1068,23 +1346,34 @@ export function openTimingStemsPanel(options = {}) {
           view.refineAdjustGaps = adjustGaps;
           view.refiningStemId = String(stem.id);
           render();
-          await refineSelectedLines(stem, lines, padding, adjustGaps);
+          if (whisperxMode) {
+            await collectWhisperxCandidates(stem, lines, padding);
+          } else {
+            await refineSelectedLines(stem, lines, padding, adjustGaps);
+          }
           view.refiningStemId = "";
           render();
         };
         const refineGrid = document.createElement("div");
-        refineGrid.style.cssText = "display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,0.6fr);gap:8px;";
-        refineGrid.append(makeField("Lines to refine", refineLineInput), makeField("Padding (0.25-1.0 s)", refinePaddingInput));
+        refineGrid.style.cssText = "display:grid;grid-template-columns:minmax(0,0.9fr) minmax(0,1.1fr);gap:8px;";
+        refineGrid.append(makeField("Refinement engine", engineSelect), makeField("Lines to refine", refineLineInput));
+        const refinePaddingRow = makeField("Padding (0.25-1.0 s)", refinePaddingInput);
         refineWrap.append(
           refineTitle,
           refineGrid,
-          refineGapControl.wrapper,
+          refinePaddingRow,
+          ...(whisperxMode ? [] : [refineGapControl.wrapper]),
           refineButton,
           note(
-            `Each selected line is queued separately with the current Whisper model and that line's exact saved text, then mapped back to the full song. `
-            + `The selected cue is replaced and the other lines are kept. A difference over ${0.15}s is reported for review, the timing stays estimated, `
-            + "and any existing approval becomes stale until you approve it again.",
+            whisperxMode
+              ? `${TIMING_STEM_WHISPERX_NOTE} Each selected line is prepared as a padded crop, aligned on its exact saved text, and shown as `
+                + "old vs candidate full-song timing with every word's time and score. Accept sends the candidate through the existing "
+                + "refinement writer (which makes any approval stale); Reject only discards the candidate. Nothing is ever applied automatically."
+              : `Each selected line is queued separately with the current Whisper model and that line's exact saved text, then mapped back to the full song. `
+                + `The selected cue is replaced and the other lines are kept. A difference over ${0.15}s is reported for review, the timing stays estimated, `
+                + "and any existing approval becomes stale until you approve it again.",
           ),
+          ...(whisperxMode ? [note(whisperxAvailabilityNote, whisperxAvailable ? "muted" : "warn")] : []),
         );
         const refineResults = view.refineResults[String(stem.id)];
         if (Array.isArray(refineResults) && refineResults.length) {
@@ -1096,6 +1385,34 @@ export function openTimingStemsPanel(options = {}) {
             }
           });
         }
+        const candidateEntries = timingStemCandidatesFor(view.whisperxCandidates, stem.id);
+        candidateEntries.forEach((entry) => {
+          const line = Number(entry?.line ?? entry?.candidate?.line);
+          if (entry?.ok && entry.candidate) {
+            const candidate = entry.candidate;
+            const hasWarnings = Array.isArray(candidate.warnings) && candidate.warnings.length;
+            const candidateWrap = document.createElement("div");
+            candidateWrap.style.cssText = "border:1px solid #164e63;border-radius:7px;background:#06131c;padding:8px;display:flex;flex-direction:column;gap:6px;";
+            candidateWrap.append(note(timingStemWhisperxCandidateNotice(candidate).join("\n"), hasWarnings ? "warn" : "muted"));
+            const candidateActions = document.createElement("div");
+            candidateActions.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;";
+            const accept = makeButton("Accept candidate", "primary");
+            accept.onclick = () => acceptWhisperxCandidate(stem, entry);
+            const reject = makeButton("Reject candidate");
+            reject.onclick = () => rejectWhisperxCandidate(stem, entry);
+            candidateActions.append(accept, reject);
+            candidateWrap.append(candidateActions);
+            refineWrap.append(candidateWrap);
+            return;
+          }
+          const failedWrap = document.createElement("div");
+          failedWrap.style.cssText = "display:flex;flex-direction:column;gap:6px;";
+          failedWrap.append(note(`Line ${line} was not aligned with WhisperX: ${entry?.error || "unknown error"}`, "error"));
+          const dismiss = makeButton("Dismiss");
+          dismiss.onclick = () => rejectWhisperxCandidate(stem, entry);
+          failedWrap.append(dismiss);
+          refineWrap.append(failedWrap);
+        });
         row.append(refineWrap);
       }
       if (view.editingStemId === String(stem.id)) {
