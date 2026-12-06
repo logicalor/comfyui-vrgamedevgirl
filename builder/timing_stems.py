@@ -21,7 +21,9 @@ boundaries onto the approved cues. Existing scene content, prompts, references a
 are never changed by this module.
 
 Pure Python: no ComfyUI, torch or aiohttp imports. ``builder.audio`` is imported only inside
-:func:`apply_approved_timing`, so tests and tools can read the manifest without ComfyUI running.
+:func:`apply_approved_timing`, so tests and tools can read the manifest without ComfyUI running. The
+optional WhisperX alignment helper (``general/whisperx_alignment.py``) is imported only inside
+:func:`whisperx_refine_candidate`, so a host without torch/whisperx still loads this module.
 """
 
 import base64
@@ -51,6 +53,21 @@ MODEL_NAME = "large-v3"
 MODEL_OPTIONS = ("large-v3", "large-v2", "medium", "small", "base", "tiny")
 ENGINE = "stable-ts"
 ESTIMATED_NOTE = "Estimated from Stable-ts word timings. Review and approve before applying."
+REFINEMENT_ENGINES = ("stable-ts", "whisperx")
+WHISPERX_ENGINE = "whisperx"
+WHISPERX_ALIGNMENT_MODEL = "WAV2VEC2_ASR_BASE_960H"
+WHISPERX_ALIGNMENT_LANGUAGE = "en"
+WHISPERX_ESTIMATED_NOTE = (
+    "Estimated from WhisperX wav2vec2 phoneme alignment of the exact saved lyric line. "
+    "Candidates are reviewed and accepted or rejected one line at a time; nothing is applied automatically."
+)
+# Score thresholds only produce warnings. The calibration run on a singing stem produced good words near
+# 0.50-0.67, so a single low word is a review hint, not a rejection; an overall low mean is the stronger
+# signal that the aligner locked onto the wrong phrase.
+WHISPERX_LOW_WORD_SCORE = 0.5
+WHISPERX_LOW_MEAN_WORD_SCORE = 0.6
+WHISPERX_MIN_WORD_SCORE = 0.3
+WHISPERX_MAX_SCORE_WORDS = 8
 WORD_BOUNDARY_TOLERANCE_SECONDS = 0.15
 CUE_EPSILON = 0.001
 MAIN_AUDIO_DURATION_TOLERANCE_SECONDS = 0.001
@@ -268,6 +285,15 @@ def _payload_words(payload: Any) -> List[Dict[str, Any]]:
                 words.append({"start": start, "end": end, "text": str(word.get("text") or "").strip()})
     words.sort(key=lambda word: (word["start"], word["end"]))
     return words
+
+
+def _word_score(value: Any) -> Optional[float]:
+    """A finite word confidence rounded to 3 decimals, or ``None`` when the engine gave none."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return round(number, 3) if math.isfinite(number) else None
 
 
 def cues_from_payload(payload: Any) -> Dict[str, Any]:
@@ -780,6 +806,28 @@ def list_available_sources(project_folder: Any) -> List[Dict[str, Any]]:
     return sources
 
 
+def _whisperx_state() -> Dict[str, Any]:
+    """Availability for the panel, checked without importing whisperx or torch."""
+    try:
+        availability = _whisperx_alignment_module().whisperx_availability()
+    except Exception as exc:
+        return {
+            "engine": WHISPERX_ENGINE,
+            "available": False,
+            "installed": False,
+            "alignment_model": WHISPERX_ALIGNMENT_MODEL,
+            "language": WHISPERX_ALIGNMENT_LANGUAGE,
+            "device": "cpu",
+            "error": str(exc),
+        }
+    if not isinstance(availability, dict):
+        return {"engine": WHISPERX_ENGINE, "available": False, "installed": False}
+    availability.setdefault("engine", WHISPERX_ENGINE)
+    availability.setdefault("alignment_model", WHISPERX_ALIGNMENT_MODEL)
+    availability.setdefault("language", WHISPERX_ALIGNMENT_LANGUAGE)
+    return availability
+
+
 def timing_stems_state(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Everything the panel shows: stems, their timing, the approval, and project audio to reuse.
 
@@ -820,6 +868,8 @@ def timing_stems_state(payload: Dict[str, Any]) -> Dict[str, Any]:
         "model_name": MODEL_NAME,
         "model_options": list(MODEL_OPTIONS),
         "engine": ENGINE,
+        "refinement_engines": list(REFINEMENT_ENGINES),
+        "whisperx": _whisperx_state(),
         "estimated": True,
         "estimated_note": ESTIMATED_NOTE,
     }
@@ -1341,6 +1391,9 @@ def _mapped_refine_segments(transcript: Any, crop_start: float, crop_end: float)
                     f"The refined word '{word.get('text')}' runs outside the prepared crop. Prepare the crop again."
                 )
             words.append({"start": round(word_start, 3), "end": round(word_end, 3), "text": str(word.get("text") or "").strip()})
+            score = _word_score(word.get("score"))
+            if score is not None:
+                words[-1]["score"] = score
         mapped.append({
             "type": str(segment.get("type") or "vocal"),
             "start": round(max(0.0, start), 3),
@@ -1440,6 +1493,18 @@ def _merge_refined_word_segment(
     updated = dict(data)
     updated["segments"] = updated_segments
     return updated, True, ""
+
+
+def _mapped_word_scores(mapped_segments: List[Dict[str, Any]]) -> List[float]:
+    """Every word confidence the refined result carried, in word order (empty for Stable-ts)."""
+    scores: List[float] = []
+    for segment in mapped_segments:
+        for word in segment.get("words") or []:
+            if isinstance(word, dict):
+                score = _word_score(word.get("score"))
+                if score is not None:
+                    scores.append(score)
+    return scores
 
 
 @_locked_timing_operation
@@ -1638,6 +1703,8 @@ def apply_refine_result(payload: Dict[str, Any]) -> Dict[str, Any]:
             "refined_line": line,
         }])[-10:]
         refinements = timing.get("refinements") if isinstance(timing.get("refinements"), list) else []
+        word_scores = _mapped_word_scores(mapped_segments)
+        refinement_engine = str(payload.get("engine") or ENGINE)
         refinement_record = {
             "line": line,
             "old_start": round(old_start, 3),
@@ -1647,6 +1714,9 @@ def apply_refine_result(payload: Dict[str, Any]) -> Dict[str, Any]:
             "crop_start": round(crop_start, 3),
             "crop_end": round(crop_end, 3),
             "model_name": str(payload.get("model_name") or MODEL_NAME),
+            "engine": refinement_engine,
+            "alignment_model": str(payload.get("alignment_model") or ""),
+            "word_scores": word_scores,
             "settings": settings,
             "adjusted_gaps": bool(settings.get("adjust_gaps")),
             "refined_at": now,
@@ -1709,6 +1779,9 @@ def apply_refine_result(payload: Dict[str, Any]) -> Dict[str, Any]:
         "end_delta": end_delta,
         "crop_start": round(crop_start, 3),
         "crop_end": round(crop_end, 3),
+        "engine": refinement_engine,
+        "alignment_model": str(payload.get("alignment_model") or ""),
+        "word_scores": word_scores,
         "cues": updated_cues,
         "srt_text": new_srt_text,
         "word_payload_updated": payload_updated,
@@ -1721,6 +1794,232 @@ def apply_refine_result(payload: Dict[str, Any]) -> Dict[str, Any]:
         "exact": False,
         "estimated_note": ESTIMATED_NOTE,
     }
+
+
+def _whisperx_alignment_module():
+    """Import the optional alignment helper lazily, so no torch import happens until a candidate is asked for."""
+    try:
+        from ..general import whisperx_alignment
+    except Exception as exc:
+        raise RuntimeError(f"The optional WhisperX alignment helper could not be loaded: {exc}") from exc
+    return whisperx_alignment
+
+
+def _whisperx_candidate_warnings(
+    words: List[Dict[str, Any]],
+    reference_line: str,
+    crop_duration: float,
+) -> List[str]:
+    """Review warnings for one alignment: low scores, empty words, wrong text or words outside the crop."""
+    warnings: List[str] = []
+    scored = [word for word in words if word.get("score") is not None]
+    if not scored:
+        warnings.append(
+            "WhisperX returned no word scores, so the alignment cannot be checked for confidence. Review the word times."
+        )
+    else:
+        mean_score = sum(float(word["score"]) for word in scored) / len(scored)
+        if mean_score < WHISPERX_LOW_MEAN_WORD_SCORE:
+            warnings.append(
+                f"The mean word score is {mean_score:.3f}, below {WHISPERX_LOW_MEAN_WORD_SCORE:.2f}. "
+                "Low scores like this often mean the aligner locked onto a nearby phrase; review the candidate carefully."
+            )
+        low = [word for word in scored if float(word["score"]) < WHISPERX_LOW_WORD_SCORE]
+        if low:
+            detail = "; ".join(
+                f"\"{word.get('text')}\" {float(word['start']):.3f}-{float(word['end']):.3f}s "
+                f"score {float(word['score']):.3f}"
+                for word in low[:WHISPERX_MAX_SCORE_WORDS]
+            )
+            more = "" if len(low) <= WHISPERX_MAX_SCORE_WORDS else f" (+{len(low) - WHISPERX_MAX_SCORE_WORDS} more)"
+            warnings.append(
+                f"{len(low)} word(s) scored below {WHISPERX_LOW_WORD_SCORE:.2f}: {detail}{more}."
+            )
+        very_low = [word for word in scored if float(word["score"]) < WHISPERX_MIN_WORD_SCORE]
+        if very_low:
+            warnings.append(
+                f"{len(very_low)} word(s) scored below {WHISPERX_MIN_WORD_SCORE:.2f}; those times are unreliable."
+            )
+    empty = [
+        word for word in words
+        if float(word.get("end", 0)) <= float(word.get("start", 0)) + CUE_EPSILON
+    ]
+    if empty:
+        names = ", ".join(f"\"{word.get('text')}\"" for word in empty[:WHISPERX_MAX_SCORE_WORDS])
+        warnings.append(f"{len(empty)} aligned word(s) have no positive duration: {names}.")
+    reference_tokens = normalize_cue_text(reference_line).split()
+    if len(words) != len(reference_tokens):
+        warnings.append(
+            f"WhisperX aligned {len(words)} word(s) but the saved line has {len(reference_tokens)}. "
+            "A missing or extra word can mean the wrong phrase was aligned."
+        )
+    aligned_text = " ".join(str(word.get("text") or "") for word in words)
+    if normalize_cue_text(aligned_text) != normalize_cue_text(reference_line):
+        warnings.append(
+            "The aligned words do not spell the saved line exactly. The existing apply check will reject this "
+            "candidate unless the line is aligned again."
+        )
+    outside = []
+    for word in words:
+        # Candidate display words carry both full-song and crop-local times. Crop bounds only apply to
+        # the local values; comparing the full-song values would reject every crop past the song opening.
+        local_start = float(word.get("local_start", word.get("start", 0)))
+        local_end = float(word.get("local_end", word.get("end", local_start)))
+        if (
+            local_start < -REFINE_CROP_TOLERANCE_SECONDS
+            or local_end > float(crop_duration) + REFINE_CROP_TOLERANCE_SECONDS
+        ):
+            outside.append(word)
+    if outside:
+        warnings.append(
+            f"{len(outside)} aligned word(s) fall outside the prepared crop, so the candidate cannot be applied. "
+            "Prepare the crop again or use a narrower padding."
+        )
+    return warnings
+
+
+def whisperx_refine_candidate(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Align one saved line's exact text on its prepared crop with WhisperX and return a review candidate.
+
+    The crop, source hash, SRT revision and unique crop/hash binding come from the existing
+    :func:`prepare_refine_crop`; only ``reference_lyric`` is aligned, and no Whisper transcription or
+    diarization is used. Nothing is written to the SRT, the word payload, the manifest, the review state
+    or the approval: the response carries every prepared field plus a Stable-ts-compatible local
+    ``payload`` that :func:`apply_refine_result` can later apply when the person accepts the candidate.
+
+    The candidate is always estimated, never exact. Low word scores, missing/empty words, a text
+    mismatch or words outside the crop are reported as warnings; a move over the review tolerance is
+    also reported as a conflict.
+    """
+    prepared = prepare_refine_crop(payload)
+    alignment_module = _whisperx_alignment_module()
+    alignment = alignment_module.align_reference_line(
+        prepared["crop_path"],
+        prepared["reference_lyric"],
+        crop_duration=prepared["crop_duration_seconds"],
+        language_code=str(payload.get("alignment_language") or WHISPERX_ALIGNMENT_LANGUAGE),
+        device=payload.get("device") or None,
+        model_name=payload.get("alignment_model") or None,
+        model_dir=payload.get("model_dir") or None,
+    )
+    raw_words = alignment.get("words") if isinstance(alignment, dict) else None
+    if not isinstance(raw_words, list) or not raw_words:
+        raise ValueError("WhisperX returned no aligned words for this line, so there is no candidate to review.")
+    crop_start = float(prepared["crop_start"])
+    crop_duration = float(prepared["crop_duration_seconds"])
+    words: List[Dict[str, Any]] = []
+    for word in raw_words:
+        if not isinstance(word, dict):
+            continue
+        try:
+            start = float(word.get("start"))
+            end = float(word.get("end", start))
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(start) and math.isfinite(end)) or end < start:
+            continue
+        item = {
+            "text": str(word.get("text") or "").strip(),
+            "local_start": round(start, 3),
+            "local_end": round(end, 3),
+            "start": round(crop_start + start, 3),
+            "end": round(crop_start + end, 3),
+        }
+        score = _word_score(word.get("score"))
+        if score is not None:
+            item["score"] = score
+        words.append(item)
+    if not words:
+        raise ValueError("WhisperX returned no usable word timings for this line, so there is no candidate to review.")
+    words.sort(key=lambda item: (item["start"], item["end"]))
+    local_words: List[Dict[str, Any]] = []
+    for word in words:
+        local_word = {
+            "text": word["text"],
+            "start": word["local_start"],
+            "end": word["local_end"],
+        }
+        if "score" in word:
+            local_word["score"] = word["score"]
+        local_words.append(local_word)
+    local_payload = {
+        "engine": WHISPERX_ENGINE,
+        "alignment_model": str(alignment.get("alignment_model") or WHISPERX_ALIGNMENT_MODEL),
+        "reference_text": prepared["reference_lyric"],
+        "duration": round(crop_duration, 3),
+        "segments": [{
+            "type": "vocal",
+            "start": min(word["start"] for word in local_words),
+            "end": max(word["end"] for word in local_words),
+            # The aligned text, not the saved text, so the existing apply text check still refuses a
+            # candidate that locked onto a different phrase instead of silently accepting its words.
+            "text": " ".join(word["text"] for word in local_words).strip(),
+            "words": local_words,
+        }],
+    }
+    old_start = float(prepared["cue"]["start"])
+    old_end = float(prepared["cue"]["end"])
+    candidate_start = min(word["start"] for word in words)
+    candidate_end = max(word["end"] for word in words)
+    if candidate_end <= candidate_start + CUE_EPSILON:
+        raise ValueError("The WhisperX candidate has no positive duration, so it cannot be reviewed.")
+    start_delta = round(candidate_start - old_start, 3)
+    end_delta = round(candidate_end - old_end, 3)
+    text_matches = normalize_cue_text(" ".join(word["text"] for word in words)) == normalize_cue_text(
+        prepared["reference_lyric"]
+    )
+    warnings = _whisperx_candidate_warnings(words, prepared["reference_lyric"], crop_duration)
+    conflicts: List[Dict[str, Any]] = []
+    if abs(start_delta) > WORD_BOUNDARY_TOLERANCE_SECONDS or abs(end_delta) > WORD_BOUNDARY_TOLERANCE_SECONDS:
+        conflicts.append({
+            "line": prepared["line"],
+            "kind": "refine_disagreement",
+            "engine": WHISPERX_ENGINE,
+            "old_start": round(old_start, 3),
+            "old_end": round(old_end, 3),
+            "refined_start": round(candidate_start, 3),
+            "refined_end": round(candidate_end, 3),
+            "start_delta": start_delta,
+            "end_delta": end_delta,
+            "tolerance_seconds": WORD_BOUNDARY_TOLERANCE_SECONDS,
+        })
+        warnings.append(
+            f"Line {prepared['line']} moved more than {WORD_BOUNDARY_TOLERANCE_SECONDS:.2f}s: "
+            f"{old_start:.3f}-{old_end:.3f}s became {candidate_start:.3f}-{candidate_end:.3f}s. Review it; "
+            "neither timing is exact."
+        )
+    scores = [float(word["score"]) for word in words if "score" in word]
+    model_metadata = alignment.get("model_metadata") if isinstance(alignment.get("model_metadata"), dict) else {}
+    candidate = dict(prepared)
+    candidate.update({
+        "ok": True,
+        "engine": WHISPERX_ENGINE,
+        "alignment_engine": WHISPERX_ENGINE,
+        "alignment_model": str(alignment.get("alignment_model") or WHISPERX_ALIGNMENT_MODEL),
+        "alignment_language": str(alignment.get("language") or WHISPERX_ALIGNMENT_LANGUAGE),
+        "device": str(alignment.get("device") or ""),
+        "model_metadata": model_metadata,
+        "old": {"start": round(old_start, 3), "end": round(old_end, 3)},
+        "candidate": {"start": round(candidate_start, 3), "end": round(candidate_end, 3)},
+        "start_delta": start_delta,
+        "end_delta": end_delta,
+        "words": words,
+        "word_scores": scores,
+        "mean_word_score": round(sum(scores) / len(scores), 3) if scores else None,
+        "min_word_score": min(scores) if scores else None,
+        "text_matches": text_matches,
+        "dropped_words": int(alignment.get("dropped_words") or 0),
+        "payload": local_payload,
+        "warnings": warnings,
+        "conflicts": conflicts,
+        "applied": False,
+        "applies_automatically": False,
+        "requires_accept": True,
+        "estimated": True,
+        "exact": False,
+        "estimated_note": WHISPERX_ESTIMATED_NOTE,
+    })
+    return candidate
 
 
 def _normalize_line_sources(raw: Any, count: int) -> Dict[int, str]:

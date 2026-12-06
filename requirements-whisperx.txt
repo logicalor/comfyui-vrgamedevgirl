@@ -1,0 +1,15 @@
+# Optional WhisperX phoneme alignment for Timing Stems refinement candidates.
+#
+# Do NOT install this file normally: WhisperX's own metadata pins older torch/torchaudio builds, and a
+# normal `pip install whisperx` can replace the working ROCm torch 2.14 / torchaudio 2.11 stack.
+#
+# Install it without dependencies instead, into the same environment that already has a working
+# torch/torchaudio/transformers/numpy/pandas:
+#
+#     pip install --no-deps whisperx==3.8.6 nltk
+#
+# (Or: `pip install --no-deps -r requirements-whisperx.txt` after installing `nltk` normally.)
+#
+# `nltk` was intentionally installed normally, because WhisperX's alignment uses its Punkt tokenizer and
+# downloads that data on first use. `--no-deps` keeps the existing NumPy 1.x/2.x, pandas and torch stack.
+whisperx==3.8.6

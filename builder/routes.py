@@ -44,6 +44,7 @@ from .audio_stems import delete_scene_stems, list_scene_stems, render_masked_mix
 from .timing_stems import (
     apply_approved_timing, apply_refine_result, approve_timing, commit_approved_srt, import_timing_stem,
     prepare_refine_crop, preview_apply, record_timing_error, save_review, save_timing_result, timing_stems_state,
+    whisperx_refine_candidate,
 )
 from .media import _archive_scene_image, _delete_project_media, _extract_video_final_frame_as_scene_image, _import_reference_locations_from_project, _import_reference_subjects_from_project, _restore_scene_video, _save_flux_reference_image, _save_scene_image, _scan_builder_scene_videos
 from .project import _copy_latest_prompt_creator_outputs, _copy_prompt_creator_outputs_from_source, _default_context_paths, _delete_builder_project, _import_builder_project_zip, _list_builder_projects, _load_builder_session, _load_editable_text_file, _load_model_defaults, _load_prompt_json, _new_builder_project, _prepare_builder_project_export, _project_prompt_creator_paths, _renumber_scene_assets_after_insert, _renumber_scene_assets_after_removal, _save_builder_project_as, _save_builder_render_log, _save_builder_session, _save_editable_text_file, _save_global_llm_settings
@@ -502,6 +503,17 @@ def _ensure_music_builder_routes():
         try:
             payload = await request.json()
             result = await asyncio.to_thread(apply_refine_result, payload)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        return web.json_response(result)
+
+    # Optional WhisperX alignment of one saved line on its prepared crop. Returns review candidates only;
+    # nothing is written until the person accepts one through refine_apply.
+    @server_instance.routes.post("/vrgdg/music_builder/timing_stems/refine_whisperx")
+    async def vrgdg_music_builder_timing_stems_refine_whisperx(request):
+        try:
+            payload = await request.json()
+            result = await asyncio.to_thread(whisperx_refine_candidate, payload)
         except Exception as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
         return web.json_response(result)

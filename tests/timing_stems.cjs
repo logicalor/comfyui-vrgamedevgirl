@@ -392,3 +392,151 @@ test("the refinement notice reports old vs refined timing and stays estimated", 
   assert.ok(lines.some((line) => /extra note/.test(line)));
 });
 
+
+test("the refinement engine list defaults to Stable-ts and normalizes WhisperX", () => {
+  const engines = Array.from(run(`TIMING_STEM_REFINEMENT_ENGINES`), (engine) => [engine.value, engine.label]);
+  assert.deepEqual(engines, [
+    ["stable-ts", "Stable-ts (Whisper)"],
+    ["whisperx", "WhisperX (wav2vec2 phoneme)"],
+  ]);
+  assert.equal(run(`TIMING_STEM_DEFAULT_REFINEMENT_ENGINE`), "stable-ts");
+  assert.equal(run(`normalizeRefinementEngine("WhisperX")`), "whisperx");
+  assert.equal(run(`normalizeRefinementEngine("stable-ts")`), "stable-ts");
+  assert.equal(run(`normalizeRefinementEngine("nonsense")`), "stable-ts");
+  assert.equal(run(`normalizeRefinementEngine(undefined)`), "stable-ts");
+});
+
+test("WhisperX candidate requests name the line, padding and prepared source hash", () => {
+  const request = run(`timingStemWhisperxCandidatePayload({
+    stemId: "lead", line: "2", padding: 0.1, expectedSourceHash: "abc",
+  })`);
+  assert.deepEqual(JSON.parse(JSON.stringify(request)), {
+    stem_id: "lead",
+    line: 2,
+    padding_seconds: 0.25,
+    expected_source_hash: "abc",
+    alignment_model: "WAV2VEC2_ASR_BASE_960H",
+    alignment_language: "en",
+    device: "",
+  });
+});
+
+test("accepting a WhisperX candidate reuses every prepared binding field and the local payload", () => {
+  const candidate = {
+    stem_id: "lead", line: 2, crop_path: "/p/refine/line-0002-abc.wav", crop_token: "abc",
+    crop_sha256: "f".repeat(64), crop_start: 1.7, crop_end: 4.3, crop_duration_seconds: 2.6,
+    reference_lyric: "second line", expected_source_hash: "abc", expected_srt_hash: "def",
+    expected_cue: { index: 2, start: 2.2, end: 3.8, text: "second line" },
+    alignment_model: "WAV2VEC2_ASR_BASE_960H", engine: "whisperx",
+    word_scores: [0.9, 0.8],
+    payload: { segments: [{ start: 0.4, end: 1.2, text: "second line", words: [] }] },
+  };
+  const request = run(`timingStemWhisperxAcceptPayload(${JSON.stringify(candidate)})`);
+  assert.equal(request.stem_id, "lead");
+  assert.equal(request.line, 2);
+  assert.equal(request.crop_path, candidate.crop_path);
+  assert.equal(request.crop_token, "abc");
+  assert.equal(request.crop_sha256, candidate.crop_sha256);
+  assert.equal(request.crop_start, 1.7);
+  assert.equal(request.crop_end, 4.3);
+  assert.equal(request.reference_lyric, "second line");
+  assert.equal(request.expected_source_hash, "abc");
+  assert.equal(request.expected_srt_hash, "def");
+  assert.deepEqual(JSON.parse(JSON.stringify(request.expected_cue)), candidate.expected_cue);
+  assert.deepEqual(JSON.parse(JSON.stringify(request.payload)), candidate.payload);
+  assert.equal(request.engine, "whisperx");
+  assert.equal(request.alignment_model, "WAV2VEC2_ASR_BASE_960H");
+  assert.deepEqual(Array.from(request.word_scores), [0.9, 0.8]);
+  assert.equal(request.settings.engine, "whisperx");
+  assert.equal(request.settings.adjust_gaps, false);
+});
+
+test("the WhisperX candidate notice shows old vs candidate timing, word scores and warnings", () => {
+  const lines = Array.from(run(`timingStemWhisperxCandidateNotice(${JSON.stringify({
+    line: 2,
+    old: { start: 2.2, end: 3.8 },
+    candidate: { start: 2.1, end: 2.9 },
+    alignment_model: "WAV2VEC2_ASR_BASE_960H",
+    device: "cpu",
+    words: [
+      { text: "second", start: 2.1, end: 2.5, score: 0.2 },
+      { text: "line", start: 2.6, end: 2.9, score: 0.9 },
+    ],
+    mean_word_score: 0.55,
+    min_word_score: 0.2,
+    warnings: ["1 word(s) scored below 0.50: \"second\" 2.100-2.500s score 0.200."],
+  })})`));
+  assert.ok(lines.some((line) => /2\.200-3\.800s becomes 2\.100-2\.900s/.test(line)));
+  assert.ok(lines.some((line) => /WAV2VEC2_ASR_BASE_960H/.test(line)));
+  assert.ok(lines.some((line) => /"second" 2\.100-2\.500s \(0\.200\)/.test(line)));
+  assert.ok(lines.some((line) => /mean 0\.550/.test(line)));
+  assert.ok(lines.some((line) => /scored below 0\.50/.test(line)));
+  assert.ok(lines.some((line) => /Estimated, never exact/.test(line)));
+  assert.ok(lines.some((line) => /Reject discards it and changes nothing/.test(line)));
+});
+
+test("the WhisperX notice does not turn missing scores into zero confidence", () => {
+  const lines = Array.from(run(`timingStemWhisperxCandidateNotice({
+    line: 2, old: { start: 2.2, end: 3.8 }, candidate: { start: 2.1, end: 2.9 },
+    words: [{ text: "second", start: 2.1, end: 2.5, score: null }],
+    mean_word_score: null, min_word_score: null,
+  })`));
+  assert.ok(lines.some((line) => /no scores returned/.test(line)));
+  assert.ok(lines.some((line) => /no score/.test(line)));
+  assert.ok(!lines.some((line) => /mean 0\.000|lowest 0\.000/.test(line)));
+});
+
+test("accepting another line can rebind an unchanged candidate without rerunning its alignment", () => {
+  const candidate = {
+    line: 3, reference_lyric: "third line", expected_cue: { index: 3, start: 4.0, end: 5.0, text: "third line" },
+    expected_srt_hash: "old-revision", crop_token: "old-crop", padding_seconds: 0.5,
+    payload: { segments: [{ text: "third line", start: 0.4, end: 1.2, words: [] }] },
+    words: [{ text: "third", start: 4.4, end: 4.8, score: 0.9 }],
+  };
+  const prepared = {
+    line: 3, reference_lyric: "third line", expected_cue: { index: 3, start: 4.0, end: 5.0, text: "third line" },
+    expected_srt_hash: "new-revision", crop_token: "new-crop", crop_path: "/new/crop.wav",
+  };
+  const rebound = run(`timingStemRebindWhisperxCandidate(${JSON.stringify(candidate)}, ${JSON.stringify(prepared)})`);
+  assert.equal(rebound.expected_srt_hash, "new-revision");
+  assert.equal(rebound.crop_token, "new-crop");
+  assert.deepEqual(JSON.parse(JSON.stringify(rebound.payload)), candidate.payload);
+  assert.deepEqual(JSON.parse(JSON.stringify(rebound.words)), candidate.words);
+  const changed = { ...prepared, expected_cue: { ...prepared.expected_cue, end: 5.2 } };
+  assert.throws(() => run(`timingStemRebindWhisperxCandidate(${JSON.stringify(candidate)}, ${JSON.stringify(changed)})`), /changed after/);
+});
+
+test("Reject removes only its candidate; Accept is never implied by storing a candidate", () => {
+  const stored = run(`(() => {
+    let store = timingStemCandidateStore();
+    store = timingStemStoreCandidate(store, "lead", { line: 2, ok: true, candidate: { line: 2 } });
+    store = timingStemStoreCandidate(store, "lead", { line: 5, ok: true, candidate: { line: 5 } });
+    store = timingStemStoreCandidate(store, "backing", { line: 1, ok: true, candidate: { line: 1 } });
+    return store;
+  })()`);
+  assert.deepEqual(Array.from(stored.lead, (entry) => entry.line), [2, 5]);
+  assert.deepEqual(Array.from(stored.backing, (entry) => entry.line), [1]);
+  const after = run(`(() => {
+    const before = ${JSON.stringify(stored)};
+    return { before, after: timingStemRejectCandidate(before, "lead", 2) };
+  })()`);
+  assert.deepEqual(Array.from(after.after.lead, (entry) => entry.line), [5]);
+  assert.deepEqual(Array.from(after.after.backing, (entry) => entry.line), [1]);
+  assert.deepEqual(Array.from(after.before.lead, (entry) => entry.line), [2, 5]);
+  const candidates = run(`timingStemCandidatesFor(${JSON.stringify(after.after)}, "lead")`);
+  assert.deepEqual(Array.from(candidates, (entry) => entry.line), [5]);
+  assert.deepEqual(Array.from(run(`timingStemCandidatesFor({}, "missing")`)), []);
+});
+
+test("storing a candidate replaces the same line and keeps the rest sorted", () => {
+  const stored = run(`(() => {
+    let store = timingStemCandidateStore();
+    store = timingStemStoreCandidate(store, "lead", { line: 5, ok: false, error: "boom" });
+    store = timingStemStoreCandidate(store, "lead", { line: 2, ok: true, candidate: { line: 2 } });
+    store = timingStemStoreCandidate(store, "lead", { line: 5, ok: true, candidate: { line: 5 } });
+    return store;
+  })()`);
+  assert.deepEqual(Array.from(stored.lead, (entry) => entry.line), [2, 5]);
+  assert.equal(stored.lead[1].ok, true);
+  assert.equal(stored.lead[1].error, undefined);
+});
