@@ -792,6 +792,7 @@ export function createSession({
       active_scene_id: state.activeId || "",
       timing_frozen: state.timingFrozen,
       srt_mode: state.srtMode,
+      timing_stems: state.timingStems || null,
       prompt_json_path: state.promptJsonPath,
       i2v_motion_json_path: state.i2vMotionJsonPath,
       image_trigger_phrase: state.imageTriggerPhrase,
@@ -1057,9 +1058,11 @@ export function createSession({
         toast("Project was modified elsewhere. Snapshot was not saved to protect newer edits. Please reload the project.", true);
         return data;
       }
-      await syncPromptJsonFromSegments("session save");
-      await syncI2VMotionJsonFromSegments("session save");
-      await syncLyricAndSubjectNoteFiles("session save");
+      if (!options.deferDerived) {
+        await syncPromptJsonFromSegments("session save");
+        await syncI2VMotionJsonFromSegments("session save");
+        await syncLyricAndSubjectNoteFiles("session save");
+      }
       state.projectFolder = data.project_folder || "";
       state.sessionPath = data.session_path || "";
       state.srtPath = data.srt_path || "";
@@ -1096,6 +1099,7 @@ export function createSession({
         state.audioClipGenerationMixKey = "";
         state.timingFrozen = Boolean(data.session.timing_frozen);
         state.srtMode = Boolean(data.session.srt_mode);
+        state.timingStems = data.session.timing_stems && typeof data.session.timing_stems === "object" ? data.session.timing_stems : null;
         state.promptJsonPath = data.session.prompt_json_path || state.promptJsonPath;
         state.i2vMotionJsonPath = data.session.i2v_motion_json_path || state.i2vMotionJsonPath;
         if (Object.prototype.hasOwnProperty.call(data.session, "image_trigger_phrase")) state.imageTriggerPhrase = data.session.image_trigger_phrase || "";
@@ -1305,8 +1309,9 @@ export function createSession({
       const changed = mediaPathKey(currentPath) !== mediaPathKey(videoPath);
       segment.video_path = videoPath;
       segment.video_folder = scan.video_folder || segment.video_folder || "";
-      segment.video_status = "done";
-      segment.preview_mode = "video";
+      // A video that no longer matches its realigned scene stays on disk and in history, but it is not ready.
+      segment.video_status = segment.video_timing_invalidated ? "none" : "done";
+      if (!segment.video_timing_invalidated) segment.preview_mode = "video";
       normalizeSegmentVideoHistory(segment);
       if (changed) restored += 1;
     };
@@ -1388,6 +1393,7 @@ export function createSession({
       state.srtPath = data.srt_path || session.srt_path || state.srtPath;
       state.timingFrozen = Boolean(session.timing_frozen);
       state.srtMode = Boolean(session.srt_mode);
+      state.timingStems = session.timing_stems && typeof session.timing_stems === "object" ? session.timing_stems : null;
       state.promptJsonPath = session.prompt_json_path || "";
       state.i2vMotionJsonPath = session.i2v_motion_json_path || "";
       state.imageTriggerPhrase = session.image_trigger_phrase || "";

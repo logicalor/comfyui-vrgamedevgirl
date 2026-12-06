@@ -1,7 +1,7 @@
 import { postJson } from "./comfy_api.mjs";
 import { normalizeProjectVideoEngine, toast } from "./controls.mjs";
 import { showFinalVideoReadyModal } from "./dialogs.mjs";
-import { selectedSegmentVideoPath } from "./selection_preview.mjs";
+import { hasUsableMiniMaxDraft, selectedSegmentVideoPath } from "./selection_preview.mjs";
 
 // The stitch the Export button makes is named with this prefix, so the server deletes it once it is copied to the place the
 // user chose and never anything else. Keep it equal to EXPORT_STITCH_PREFIX in builder/export_video.py.
@@ -25,7 +25,7 @@ export function exportReadiness(state, sceneLabel = (segment, index) => `Scene $
   scenes.forEach((segment, index) => {
     if (segment?.video_status === "running") rendering.push(sceneLabel(segment, index));
     else if (!String(selectedSegmentVideoPath(segment) || "").trim()) withoutVideo.push(sceneLabel(segment, index));
-    else if (miniMax && segment.minimax_h3_draft?.id) drafts.push(sceneLabel(segment, index));
+    else if (miniMax && hasUsableMiniMaxDraft(segment)) drafts.push(sceneLabel(segment, index));
   });
   const total = scenes.length;
   const rendered = total - rendering.length - withoutVideo.length - drafts.length;

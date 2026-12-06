@@ -22,7 +22,7 @@ import {
   normalizeGemmaContextLimit,
 } from "./prompt_text.mjs";
 import { normalizeFluxReferenceBuilder } from "./reference_data.mjs";
-import { selectedSegmentVideoPath } from "./selection_preview.mjs";
+import { hasUsableMiniMaxDraft, selectedSegmentVideoPath } from "./selection_preview.mjs";
 import {
   activateSegmentVideoPath,
   batchEmptyMessage,
@@ -1040,7 +1040,7 @@ export function createSceneRenderPrep({
     const miniMaxProject = normalizeProjectVideoEngine(state.projectVideoEngine) === "minimax_h3";
     const scenesToRender = allScenes
       .map((segment) => ({ segment, index: segmentIndexInfo(segment).index }))
-      .filter(({ segment }) => options.forceVideos || (miniMaxProject && Boolean(segment.minimax_h3_draft?.id)) || !String(selectedSegmentVideoPath(segment) || "").trim());
+      .filter(({ segment }) => options.forceVideos || (miniMaxProject && hasUsableMiniMaxDraft(segment)) || !String(selectedSegmentVideoPath(segment) || "").trim());
     if (state.projectVideoEngine === "api_nodes") {
       if (!String(projectInput.value || state.projectFolder || "").trim()) missing.push("Project folder is missing.");
       scenesToRender.forEach(({ segment, index }) => missing.push(...validateSceneReadyForVideo(segment, index)));
@@ -1050,7 +1050,7 @@ export function createSceneRenderPrep({
       if (!String(projectInput.value || state.projectFolder || "").trim()) missing.push("Project folder is missing.");
       if (options.renderPhase === "finalize") return missing;
       scenesToRender.forEach(({ segment, index }) => {
-        if (!options.forceVideos && segment.minimax_h3_draft?.id) return;
+        if (!options.forceVideos && hasUsableMiniMaxDraft(segment)) return;
         if (options.renderPhase === "draft" && !["two_pass", "three_pass"].includes(miniMaxH3SettingsForSegment(segment).render_pass)) {
           missing.push(`${sceneDisplayName(segment, index)}: select a MiniMax two-pass workflow before rendering drafts.`);
         }
@@ -1060,7 +1060,7 @@ export function createSceneRenderPrep({
         }
         missing.push(...validateMiniMaxSceneReadyForVideo(segment, index));
       });
-      missing.push(...miniMaxBatchReferenceProblems(scenesToRender.filter(({ segment }) => options.forceVideos || !segment.minimax_h3_draft?.id)));
+      missing.push(...miniMaxBatchReferenceProblems(scenesToRender.filter(({ segment }) => options.forceVideos || !hasUsableMiniMaxDraft(segment))));
       return missing;
     }
     const idLoraMode = currentVideoMode() === "id_lora";

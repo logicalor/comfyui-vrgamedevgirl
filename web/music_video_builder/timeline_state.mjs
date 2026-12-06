@@ -164,6 +164,18 @@ export function normalizeSegmentVideoHistory(segment) {
   return cleaned;
 }
 
+// A successful explicit video restore makes that video the active, timing-valid source again.
+export function applyRestoredSegmentVideo(segment, restored = {}, fallbackFolder = "") {
+  if (!segment || !restored || !String(restored.video_path || "").trim()) return segment;
+  activateSegmentVideoPath(segment, restored.video_path, restored.thumbnail_path || "");
+  segment.video_folder = restored.video_folder || fallbackFolder || segment.video_folder || "";
+  segment.video_status = "done";
+  segment.preview_mode = "video";
+  segment.video_timing_invalidated = false;
+  segment.video_cache_bust = Date.now();
+  return segment;
+}
+
 export function activateSegmentVideoPath(segment, videoPath, thumbnailPath = "") {
   if (!segment || !String(videoPath || "").trim()) return;
   segment.video_path = String(videoPath || "").trim();

@@ -143,7 +143,7 @@ export function showTimestampedLyricsHintModal() {
   });
 }
 
-function parseTimestampedLyricsOutput(text) {
+export function parseTimestampedLyricsOutput(text) {
   const raw = String(text || "").trim();
   const direct = (() => {
     try { return JSON.parse(raw); } catch (_) { return null; }

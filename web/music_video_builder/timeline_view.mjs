@@ -39,7 +39,7 @@ import {
 import { cloneMiniMaxH3Settings, isMiniMaxH3ContinuityAllowedForMode } from "./minimax_h3.mjs";
 import { isInstrumentalLyricText } from "./prompt_text.mjs";
 import { newTimelineMarker, sortSegments } from "./segments.mjs";
-import { appendTimelineVideoThumbnail, hasLockedVideo, selectedSegmentVideoPath } from "./selection_preview.mjs";
+import { appendTimelineVideoThumbnail, hasLockedVideo, hasUsableMiniMaxDraft, selectedSegmentVideoPath } from "./selection_preview.mjs";
 import { parseBulkTimeValue } from "./timeline_actions.mjs";
 import { audioChunkDuration, audioTimelineStart, markerEnd, normalizeTimelineMarkers } from "./timeline_state.mjs";
 import { mappedLocation } from "./scene_locations.mjs";
@@ -122,7 +122,7 @@ export function savedSceneDragLock() {
 }
 
 export function appendMiniMaxDraftBadge(element, segment) {
-  if (!segment.minimax_h3_draft?.id || segment.minimax_h3_draft.video_path !== segment.video_path) return;
+  if (!hasUsableMiniMaxDraft(segment) || segment.minimax_h3_draft.video_path !== segment.video_path) return;
   const badge = document.createElement("span");
   badge.textContent = "DRAFT";
   badge.style.cssText = "position:absolute;right:5px;bottom:5px;z-index:7;border:1px solid #ef4444;border-radius:4px;background:#450a0a;color:#f87171;padding:2px 5px;font-size:10px;font-weight:900;pointer-events:none;";

@@ -13,6 +13,7 @@ import { newSegment, newTimelineMarker, renumberGenericBaseSceneLabels, rewriteR
 import { hasLockedVideo, selectedSegmentVideoPath } from "./selection_preview.mjs";
 import {
   activateSegmentVideoPath,
+  applyRestoredSegmentVideo,
   audioChunkDuration,
   audioSourceStart,
   audioTimelineStart,
@@ -1283,11 +1284,7 @@ export function createTimelineEdit({
         segment.video_backup_thumbnail_paths.push(data.backup_thumbnail_path);
       }
     }
-    activateSegmentVideoPath(segment, data.video_path, data.thumbnail_path || "");
-    segment.video_folder = data.video_folder || collectedSceneVideoFolder();
-    segment.video_status = "done";
-    segment.preview_mode = "video";
-    segment.video_cache_bust = Date.now();
+    applyRestoredSegmentVideo(segment, data, collectedSceneVideoFolder());
     syncPreview(segment);
     syncInspector();
     render();
