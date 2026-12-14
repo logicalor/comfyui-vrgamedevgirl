@@ -49,6 +49,7 @@ from .timing_stems import (
     stem_source_peaks, timing_stems_state, whisperx_refine_candidate,
 )
 from .approved_timing_state import get_approved_timing_state
+from .audio_affect_routes import register_audio_affect_routes
 from .media import _archive_scene_image, _delete_project_media, _extract_video_final_frame_as_scene_image, _import_reference_locations_from_project, _import_reference_subjects_from_project, _restore_scene_video, _save_flux_reference_image, _save_scene_image, _scan_builder_scene_videos
 from .project import _copy_latest_prompt_creator_outputs, _copy_prompt_creator_outputs_from_source, _default_context_paths, _delete_builder_project, _import_builder_project_zip, _list_builder_projects, _load_builder_session, _load_editable_text_file, _load_model_defaults, _load_prompt_json, _new_builder_project, _prepare_builder_project_export, _project_prompt_creator_paths, _renumber_scene_assets_after_insert, _renumber_scene_assets_after_removal, _save_builder_project_as, _save_builder_render_log, _save_builder_session, _save_editable_text_file, _save_global_llm_settings
 from ..llm.builder_instructions import _get_builder_instruction, _list_builder_instruction_presets, _load_builder_instruction_preset, _reset_builder_instruction, _save_builder_instruction, _save_builder_instruction_preset
@@ -73,6 +74,7 @@ def _ensure_music_builder_routes():
     register_lut_routes(server_instance)
     register_face_fix_routes(server_instance)
     register_error_log_routes(server_instance)
+    register_audio_affect_routes(server_instance)
 
     @server_instance.routes.post("/vrgdg/music_builder/craft_scene_dialogue")
     async def vrgdg_craft_scene_dialogue(request: web.Request) -> web.Response:

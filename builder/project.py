@@ -8,18 +8,15 @@ import shutil
 import time
 import tempfile
 import zipfile
-import threading
 import folder_paths
 from ..core.atomic_write import atomic_write_json, atomic_write_text
 from ..minimax.latent_manager import SceneLatentManager
+from .save_lock import BUILDER_SAVE_LOCK as _BUILDER_SAVE_LOCK
 
 from .paths import _context_folder, _copy_file_if_exists, _default_project_folder, _images_folder, _global_llm_keys_path, _global_llm_runner_path, _is_internal_approved_image_path, _model_defaults_path, _newest_file, _prompts_folder, _render_logs_folder, _resolve_existing_file, _safe_project_name, _scene_notes_path, _scene_preview_folder, _session_path, _unique_folder_path, _vrgdg_textfile_path
 from .audio import _convert_audio_to_wav, _segments_to_srt, _srt_path
 from .media import _scene_image_path
 from .project_copy import _apply_branch_keep_to_session, _assign_overlay_scene_numbers, _copy_project_tree, _copy_session_assets_to_project, _normalize_branch_keep, _overlay_scene_number, _project_rebased_path, _prune_unkept_project_folders, _rebase_project_owned_paths, _relocate_external_minimax_stage_media, _resolve_project_asset_path, _snapshot_project_assets
-
-
-_BUILDER_SAVE_LOCK = threading.RLock()
 
 
 def _default_context_paths():
@@ -1340,7 +1337,8 @@ def _save_builder_session_unlocked(payload):
             "session": session,
         }
 
-    new_revision = server_revision + 1
+    # Preserve a revision deliberately advanced by an agent to avoid a stale browser save.
+    new_revision = max(server_revision + 1, int(session.get("revision") or 0))
     session["revision"] = new_revision
     # Autosave requests can race a reference-builder panel update. If the
     # incoming snapshot has a null catalog, retain the last known catalog

@@ -9,11 +9,15 @@ Shape inside ``builder_story_layer`` (only present when the project has used Sto
 - ``story_book_text``: the editable plain-text form of the book (see ``story_book_to_text``).
 - ``story_settings``: ``[{id, name, look}]``, the general setting each chapter happens in.
 - ``story_acts``: ``[{id, chapter_id, title, summary, cast_ids, scene_ids}]``.
-- ``story_scene_plan``: ``[{scene_id, act_id, story_slice, spot, mood, performance_mode, note_sources,
-  continues_previous, continuation_source, llm_continues, continuation_direction, cast_ids, performer_id, interaction,
-  cast_source, user_note}]``. ``cast_ids`` are the characters in the scene (``cast_source`` "manual" when the user
-  set them), ``performer_id`` sings or speaks, ``interaction`` is what they do with each other, and ``user_note`` is
-  the user's own direction for the scene. ``continues_previous`` makes
+- ``story_scene_plan``: ``[{scene_id, act_id, story_slice, spot, mood, mood_source, mood_locked, affect_suggestion,
+  affect_analysis_id, performance_mode, note_sources, continues_previous, continuation_source, llm_continues,
+  continuation_direction, cast_ids, performer_id, interaction, cast_source, user_note}]``. ``cast_ids`` are the
+  characters in the scene (``cast_source`` "manual" when the user set them), ``performer_id`` sings or speaks,
+  ``interaction`` is what they do with each other, and ``user_note`` is the user's own direction for the scene.
+  ``mood_source`` says who the accepted ``mood`` came from (``""`` is a legacy Story mood, treated as ``story``);
+  ``mood_locked`` stops replans and suggestion applies from replacing it; ``affect_suggestion`` is the optional
+  audio-affect suggestion and ``affect_analysis_id`` is the analysis behind that suggestion or an accepted affect
+  mood (empty when neither exists). ``continues_previous`` makes
   the scene a MiniMax masked continuation of the scene before. ``continuation_source`` says who decided it
   (``auto``, ``llm`` or ``manual``), ``llm_continues`` is the LLM's own answer, and ``continuation_direction`` is
   what happens once the carried-on moment settles.
@@ -58,6 +62,8 @@ STORY_RELATIONSHIP_TYPES = ("love_interest", "partners", "exes", "family", "frie
 STORY_VIDEO_STYLES = ("music_video", "spoken", "story_only")
 STORY_CONTINUATION_MODES = ("off", "location", "llm")
 CONTINUATION_SOURCES = ("auto", "llm", "manual")
+MOOD_SOURCES = ("", "story", "affect", "manual")
+_AFFECT_ANALYSIS_ID = re.compile(r"^(?:main|vocal)_[0-9a-f]{64}$")
 STORY_STAMP_SECTIONS = ("acts", "plan", "places", "beats", "prompts")
 DEFAULT_SPOT_MIN_SCENES = 3
 PLAN_PERFORMANCE_MODES = ("singing", "speaking", "no_lip_sync", "instrumental")
@@ -224,6 +230,89 @@ def _continuation_source(value):
     return text if text in CONTINUATION_SOURCES else ""
 
 
+def normalize_mood_source(value):
+    """``""``, ``story``, ``affect`` or ``manual``. A legacy missing/unknown value is ``""`` (treated as story)."""
+    text = _line(value, 20).lower()
+    return text if text in MOOD_SOURCES else ""
+
+
+def normalize_affect_analysis_id(value):
+    """A ``main_``/``vocal_`` analysis id, or ``""`` when missing or malformed."""
+    text = _line(value, 80)
+    return text if _AFFECT_ANALYSIS_ID.match(text) else ""
+
+
+MOOD_PRESERVING_SOURCES = ("manual", "affect")
+
+
+def mood_is_preserved(entry):
+    """Whether a rebuild/replan/revise must keep this scene's accepted mood.
+
+    The user locked it, set it by hand, or accepted it from audio affect. A legacy or story mood is not
+    preserved: ordinary story moods may refresh.
+    """
+    value = entry if isinstance(entry, dict) else {}
+    return value.get("mood_locked") is True or normalize_mood_source(value.get("mood_source")) in MOOD_PRESERVING_SOURCES
+
+
+def preserved_mood_fields(entry, llm_mood):
+    """The mood and its metadata for one rebuilt, replanned or revised scene.
+
+    A locked, manual or accepted-affect mood is preserved exactly, including an intentionally empty one,
+    so an LLM failure cannot erase it. Any other mood (including a legacy entry with no source) takes the
+    new LLM mood and is marked ``story``. ``affect_analysis_id`` stays only while a suggestion or an
+    accepted affect mood still exists.
+    """
+    value = entry if isinstance(entry, dict) else {}
+    suggestion = _line(value.get("affect_suggestion") or "", 200)
+    if mood_is_preserved(value):
+        mood = value.get("mood", "")
+        source = normalize_mood_source(value.get("mood_source"))
+    else:
+        mood = _line(llm_mood or "", 200)
+        source = "story"
+    keep_analysis = bool(suggestion) or source == "affect"
+    return {
+        "mood": mood,
+        "mood_source": source,
+        "mood_locked": value.get("mood_locked") is True,
+        "affect_suggestion": suggestion,
+        "affect_analysis_id": str(value.get("affect_analysis_id") or "") if keep_analysis else "",
+    }
+
+
+def ignore_affect_suggestion(entry):
+    """Drop the current suggestion only; the accepted mood, its source and its lock stay as they are.
+
+    ``affect_analysis_id`` is kept only while the accepted mood came from affect, because no current suggestion
+    or accepted affect mood otherwise remains. A later explicit suggest action may create a new suggestion.
+    """
+    value = dict(entry) if isinstance(entry, dict) else {}
+    value["affect_suggestion"] = ""
+    value["mood_source"] = normalize_mood_source(value.get("mood_source"))
+    value["affect_analysis_id"] = (
+        normalize_affect_analysis_id(value.get("affect_analysis_id"))
+        if value["mood_source"] == "affect" else ""
+    )
+    return value
+
+
+def clear_affect_scene(entry):
+    """Remove the suggestion and its analysis id.
+
+    When the accepted mood came from affect, it is cleared too (source ``""``); a Story or manual mood is kept.
+    The lock changes only through an explicit Lock/Unlock action.
+    """
+    value = dict(entry) if isinstance(entry, dict) else {}
+    value["affect_suggestion"] = ""
+    value["affect_analysis_id"] = ""
+    value["mood_source"] = normalize_mood_source(value.get("mood_source"))
+    if value["mood_source"] == "affect":
+        value["mood"] = ""
+        value["mood_source"] = ""
+    return value
+
+
 def normalize_story_scene_plan(value):
     plan, seen = [], set()
     for item in value if isinstance(value, list) else []:
@@ -233,12 +322,23 @@ def normalize_story_scene_plan(value):
         if not scene_id or scene_id in seen:
             continue
         seen.add(scene_id)
+        mood_source = normalize_mood_source(item.get("mood_source"))
+        affect_suggestion = _line(item.get("affect_suggestion"), 200)
+        affect_analysis_id = normalize_affect_analysis_id(item.get("affect_analysis_id"))
+        if not affect_suggestion and mood_source != "affect":
+            affect_analysis_id = ""
         plan.append({
             "scene_id": scene_id,
             "act_id": _line(item.get("act_id"), 80),
             "story_slice": _text(item.get("story_slice"), 1200),
             "spot": _line(item.get("spot"), 160),
             "mood": _line(item.get("mood"), 200),
+            # Who the accepted mood came from ("" is a legacy Story mood), whether the user locked it, and the
+            # optional audio-affect suggestion with the analysis id behind the suggestion or accepted affect mood.
+            "mood_source": mood_source,
+            "mood_locked": item.get("mood_locked") is True,
+            "affect_suggestion": affect_suggestion,
+            "affect_analysis_id": affect_analysis_id,
             "performance_mode": normalize_plan_performance(item.get("performance_mode")),
             "note_sources": _id_list(item.get("note_sources"), 12),
             "continues_previous": item.get("continues_previous") is True,

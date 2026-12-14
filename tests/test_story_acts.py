@@ -209,7 +209,12 @@ class StoryPlanBuilderTests(unittest.TestCase):
         kept = [a for a in result["story_acts"] if a["chapter_id"] != "ch_2"]
         self.assertEqual([a["scene_ids"] for a in kept], [a["scene_ids"] for a in others])
         rebuilt = {sid for a in result["story_acts"] if a["chapter_id"] == "ch_2" for sid in a["scene_ids"]}
-        self.assertFalse(any(entry["scene_id"] in rebuilt for entry in result["story_scene_plan"]))
+        rebuilt_entries = {entry["scene_id"]: entry for entry in result["story_scene_plan"] if entry["scene_id"] in rebuilt}
+        self.assertEqual(set(rebuilt_entries), rebuilt,
+                         "rebuilt chapters keep their plan entries so accepted moods and user choices survive")
+        new_act_ids = {a["id"] for a in result["story_acts"] if a["chapter_id"] == "ch_2"}
+        self.assertTrue(all(entry["act_id"] in new_act_ids for entry in rebuilt_entries.values()),
+                        "carried entries point at the rebuilt acts")
 
     def test_a_failed_llm_still_gives_every_scene_an_act_and_plan(self):
         payload = make_payload(12)

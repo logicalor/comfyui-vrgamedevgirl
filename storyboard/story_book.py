@@ -324,6 +324,21 @@ def _runner_fields(run_info):
     }
 
 
+def _affect_brief(payload):
+    """Optional track-level tonal evidence, never a reason to block Draft Story."""
+    folder = str(payload.get("project_folder") or payload.get("projectFolder") or "").strip()
+    if not folder:
+        return {}
+    try:
+        from ..builder import audio_affect_lyrics
+        alignment = audio_affect_lyrics.build_lyric_alignment(folder)
+        brief = audio_affect_lyrics.build_musical_brief(folder, alignment=alignment)
+        brief["_alignment"] = alignment
+        return brief
+    except Exception:  # optional evidence must not prevent the user's story from being drafted
+        return {}
+
+
 def draft_story_book(payload):
     """Write the whole book from the premise with the LLM."""
     layer = _layer(payload)
@@ -333,6 +348,26 @@ def draft_story_book(payload):
         raise ValueError("Create the timeline scenes before writing the story.")
     premise = _clean_scene_text(payload.get("story_idea") or payload.get("premise") or layer.get("overall_story_idea") or "", 4000)
     strength = layer["lyric_story_strength"] if is_story_mode_layer(layer) else STORY_MODE_LYRIC_STRENGTH
+    affect_brief = _affect_brief(payload)
+    affect_alignment = affect_brief.pop("_alignment", None)
+    map_text = song_map(scenes) or _lyrics(payload, scenes)
+    if affect_brief.get("available"):
+        from .song_structure import infer_song_structure
+        structure = infer_song_structure(
+            payload,
+            scenes,
+            map_text,
+            lyric_guidance=story_mode_lyric_guidance(strength),
+        )
+        if structure.get("source") == "llm_inferred":
+            from ..builder import audio_affect_brief as narrative_brief
+            affect_brief = narrative_brief.build_musical_brief(
+                str(payload.get("project_folder") or payload.get("projectFolder") or "").strip(),
+                alignment=affect_alignment,
+                structure=structure,
+            )
+        else:
+            affect_brief["structure"] = structure
     instruction = story_book_instruction(
         premise=premise,
         cast_text=cast_lines(payload),
@@ -342,13 +377,14 @@ def draft_story_book(payload):
         scene_count=scene_count,
         song_seconds=_song_seconds(payload, scenes),
         lyric_guidance=story_mode_lyric_guidance(strength),
-        lyrics=song_map(scenes) or _lyrics(payload, scenes),
+        lyrics=map_text,
         video_style=video_style(payload),
         lead_name=lead_name(payload),
         previous_book=_clean_scene_text(payload.get("previous_book") or "", 8000),
         seed=_clean_scene_text(payload.get("seed") or "", 80),
         template=story_template(payload, "story_mode_book"),
         act_count=layer.get("story_act_count") or 0,
+        affect_brief=str(affect_brief.get("prompt_text") or ""),
     )
     text, run_info = _run(payload, instruction, label="Story Mode Book", max_new_tokens=6000)
     book, names = parse_story_book_text(text)
@@ -362,7 +398,19 @@ def draft_story_book(payload):
         "story_acts": [],
         "story_scene_plan": [],
     }
-    return {"story_layer": fields, "story_book": book, "removed_people": removed, **_runner_fields(run_info)}
+    return {
+        "story_layer": fields,
+        "story_book": book,
+        "removed_people": removed,
+        "affect_analysis_id": str(affect_brief.get("analysis_id") or ""),
+        "affect_brief": {
+            "available": bool(affect_brief.get("available")),
+            "arc_hint": str(affect_brief.get("arc_hint") or ""),
+            "structure": affect_brief.get("structure") or {},
+            "lyric_approval": affect_brief.get("lyric_approval") or {},
+        },
+        **_runner_fields(run_info),
+    }
 
 
 def rewrite_story_chapter(payload):

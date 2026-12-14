@@ -8,9 +8,12 @@ without an act or a plan entry. Both return the story layer fields to save; savi
 
 from ..llm.output_checks import _extract_json_object_from_text
 from ..llm.prompts.story_mode import (
+    AFFECT_SUGGESTION_SCHEMA,
     STORY_ACT_SUMMARY_SCHEMA,
     STORY_ACTS_SCHEMA,
+    STORY_AFFECT_EVIDENCE_INSTRUCTION,
     STORY_SCENE_PLAN_SCHEMA,
+    affect_suggestion_instruction,
     story_act_summary_instruction,
     story_acts_instruction,
     story_mode_lyric_guidance,
@@ -40,9 +43,11 @@ from .story_book import (
 )
 from .story_mode import (
     act_user_text,
+    normalize_mood_source,
     normalize_plan_performance,
     normalize_story_book,
     normalize_story_video_style,
+    preserved_mood_fields,
     resolve_story_continuations,
 )
 from .timeline_notes import story_arc_timeline_notes
@@ -80,7 +85,7 @@ def _scene_notes(scene):
     return notes
 
 
-def _scene_line(number, scene, timed_notes, *, with_notes):
+def _scene_line(number, scene, timed_notes, *, with_notes, affect_line=""):
     start = _seconds(scene.get("timeline_start", scene.get("start")))
     end = _seconds(scene.get("timeline_end", scene.get("end")))
     lyric = _clean_scene_text(scene.get("lyrics") or scene.get("lyric_text") or "", 300).replace("\n", " / ")
@@ -101,6 +106,8 @@ def _scene_line(number, scene, timed_notes, *, with_notes):
         for note in timed_notes:
             if number in note.get("scene_numbers") or []:
                 parts.append(f"timed note: {note['note']}")
+    if str(affect_line or "").strip():
+        parts.append(str(affect_line).strip())
     return " | ".join(parts)
 
 
@@ -165,7 +172,12 @@ def _chapter_scene_ranges(layer, chapters, scene_ids):
 
 
 def build_story_acts(payload, progress=None):
-    """Acts for every chapter (or only ``chapter_id``). The scene plan of rebuilt chapters is cleared."""
+    """Acts for every chapter (or only ``chapter_id``).
+
+    The saved plan entry of every scene that is still on the timeline is carried through the rebuild (with its
+    new act id), so a locked, manual or accepted-affect mood and the user's spot/cast/notes survive. The next
+    scene-plan generation replaces the story fields and keeps those moods; entries for deleted scenes are dropped.
+    """
     layer = _normalize_story_layer(payload.get("story_layer") or payload.get("storyLayer") or {})
     chapters = normalize_story_book(layer.get("story_book"))["chapters"]
     if not chapters:
@@ -253,10 +265,16 @@ def build_story_acts(payload, progress=None):
     for chapter in chapters:
         ordered.extend(built.get(chapter["id"], kept.get(chapter["id"], [])))
     story_acts = [{**act, "id": f"act_{index + 1}"} for index, act in enumerate(ordered)]
-    rebuilt_scenes = {sid for chapter_id in built for act in built[chapter_id] for sid in act["scene_ids"]}
-    plan = [entry for entry in layer.get("story_scene_plan") or [] if entry.get("scene_id") not in rebuilt_scenes]
+    # Keep the saved plan entry for every scene that is still on the timeline. Dropping entries for rebuilt
+    # scenes would erase a locked, manual or accepted-affect mood (and the user's spot/cast/notes) before the
+    # scene plan is generated again; the next plan step replaces the story fields and keeps those moods.
+    existing_scene_ids = set(scene_ids)
     act_by_scene = {sid: act["id"] for act in story_acts for sid in act["scene_ids"]}
-    plan = [{**entry, "act_id": act_by_scene.get(entry["scene_id"], "")} for entry in plan]
+    plan = [
+        {**entry, "act_id": act_by_scene.get(entry["scene_id"], "")}
+        for entry in layer.get("story_scene_plan") or []
+        if isinstance(entry, dict) and str(entry.get("scene_id") or "") in existing_scene_ids
+    ]
     if progress:
         progress(len(todo), len(todo), "done")
     return {
@@ -287,6 +305,79 @@ def _snap_to_made_place(made_cards, spot):
     if place:
         return place[0]
     return "" if made_cards else spot
+
+
+def affect_evidence_for_scenes(payload, scenes, scene_ids):
+    """Story Build evidence per scene id, or ``{}`` when the project did not opt in or has no valid evidence.
+
+    The loader validates the project folder again with the non-creating helper and aggregates in memory over the
+    request payload's exact scene ranges, so an unsaved realignment cannot reuse an observation from different
+    boundaries. A missing/invalid folder, a disabled preference, no current analysis or corrupt records yield no
+    evidence rather than an error or an arbitrary read.
+    """
+    folder = str(payload.get("project_folder") or payload.get("projectFolder") or "").strip()
+    if not folder:
+        return {}
+    ranges = [
+        {
+            "scene_id": scene_id,
+            "start": _seconds(scene.get("timeline_start", scene.get("start"))),
+            "end": _seconds(scene.get("timeline_end", scene.get("end"))),
+        }
+        for scene_id, scene in zip(scene_ids, scenes)
+    ]
+    from ..builder import audio_affect as affect_store  # lazy: Story Mode imports stay light
+    evidence = affect_store.scene_affect_evidence(folder, ranges)
+    if not evidence:
+        return {}
+    try:
+        from ..builder import audio_affect_lyrics
+        alignment = audio_affect_lyrics.build_lyric_alignment(folder)
+    except Exception:  # approved timing is optional; ordinary scene evidence must still work
+        return evidence
+    if not alignment.get("available"):
+        return evidence
+    for shell in alignment.get("scenes") or []:
+        entry = evidence.get(str(shell.get("scene_id") or ""))
+        if entry is None:
+            continue
+        cues = []
+        for cue in alignment.get("cues") or []:
+            if cue.get("cue_id") not in set(shell.get("cue_ids") or []):
+                continue
+            observation = str((cue.get("evidence") or {}).get("observation_text") or "").strip()
+            if not observation:
+                continue
+            cues.append({
+                "text": str(cue.get("text") or ""),
+                "start_us": int(cue.get("start_us") or 0),
+                "end_us": int(cue.get("end_us") or 0),
+                "observation_text": observation,
+            })
+            if len(cues) >= 2:
+                break
+        if cues:
+            entry["lyric_cues"] = cues
+    return evidence
+
+
+def _affect_line(evidence):
+    lines = [str((evidence or {}).get("observation_text") or "").strip()]
+    for cue in (evidence or {}).get("lyric_cues") or []:
+        observation = str(cue.get("observation_text") or "").strip()
+        if observation:
+            lines.append(f"Approved lyric “{str(cue.get('text') or '')}”: {observation}")
+    return "\n".join(line for line in lines if line)
+
+
+def _preserve_mood(old):
+    """Whether a replan must keep the accepted mood: the user locked it, or set it by hand/accepted affect."""
+    return normalize_mood_source(old.get("mood_source")) in ("manual", "affect") or old.get("mood_locked") is True
+
+
+def _replanned_mood_fields(old, item):
+    """The mood and its metadata for one replanned scene (see ``preserved_mood_fields``)."""
+    return preserved_mood_fields(old, item.get("mood"))
 
 
 def build_story_scene_plan(payload, progress=None):
@@ -327,6 +418,9 @@ def build_story_scene_plan(payload, progress=None):
     main_id, main_name = (main.get("id", ""), main.get("name", "")) if main else ("", "")
     style = normalize_story_video_style(layer.get("story_video_style"))
     plan = {entry["scene_id"]: dict(entry) for entry in layer.get("story_scene_plan") or []}
+    # Only when the project opted in and valid evidence exists for a scene. The loader never reads another
+    # project's folder and returns nothing for a missing/invalid one.
+    affect_evidence = affect_evidence_for_scenes(payload, scenes, scene_ids)
     run_info = {}
     todo = [act for act in acts if not only or act["id"] == only]
     for step, act in enumerate(todo):
@@ -342,13 +436,17 @@ def build_story_scene_plan(payload, progress=None):
             previous_spot = (plan.get(scene_ids[numbers[0] - 2]) or {}).get("spot", "")
         chapter_scene_ids = {sid for other in acts if other["chapter_id"] == act["chapter_id"] for sid in other["scene_ids"]}
         known_spots = sorted({entry["spot"] for sid, entry in plan.items() if sid in chapter_scene_ids and entry.get("spot")})
+        # Evidence for this act only decides whether its instruction text is added, and fills each scene's line.
+        act_evidence = {number: affect_evidence.get(scene_ids[number - 1]) for number in numbers}
+        has_affect_evidence = any(act_evidence.values())
         instruction = story_scene_plan_instruction(
             act_title=act["title"],
             act_summary="\n".join(filter(None, [act["summary"], act_user_text(act)])),
             setting_name=setting_name,
             chapter_text="\n\n".join(chapter["paragraphs"]),
             scenes_text="\n".join(
-                _scene_line(n, scenes[n - 1], timed_notes, with_notes=True)
+                _scene_line(n, scenes[n - 1], timed_notes, with_notes=True,
+                            affect_line=_affect_line(act_evidence.get(n)))
                 + _user_direction(plan.get(scene_ids[n - 1]) or {}, names_by_id)
                 for n in numbers
             ),
@@ -363,6 +461,7 @@ def build_story_scene_plan(payload, progress=None):
             places_text=user_places_text(payload),
             made_places_text=made_places_text(payload, chapter["setting_id"]),
             template=story_template(payload, "story_mode_scene_plan"),
+            affect_instruction=STORY_AFFECT_EVIDENCE_INSTRUCTION if has_affect_evidence else "",
         )
         replies = {}
         try:
@@ -414,7 +513,7 @@ def build_story_scene_plan(payload, progress=None):
                 "act_id": act["id"],
                 "story_slice": _clean_scene_text(item.get("story_slice") or act["summary"], 1200),
                 "spot": _snap_to_made_place(made_cards, _clean_scene_text(item.get("spot") or "", 160)),
-                "mood": _clean_scene_text(item.get("mood") or "", 200),
+                **_replanned_mood_fields(old, item),
                 "performance_mode": performance,
                 "note_sources": sources,
                 "continues_previous": bool(old.get("continues_previous")) if manual else False,
@@ -454,6 +553,111 @@ def build_story_scene_plan(payload, progress=None):
         progress(len(todo), len(todo), "done")
     return {
         "story_layer": {"story_scene_plan": ordered},
+        "runner": run_info.get("runner", ""),
+        "used_model": run_info.get("used_model", ""),
+    }
+
+
+def build_affect_suggestions(payload, progress=None, runner=None):
+    """Optional per-scene mood suggestions from observed audio affect, for one act (``act_id``).
+
+    This is a separate producer from ``build_story_scene_plan``: it returns only ``scene_id``,
+    ``affect_suggestion`` and ``affect_analysis_id`` for the act's scenes and never reads or writes an accepted
+    ``mood``, ``mood_source`` or ``mood_locked``. Saving is the caller's job (the client persists the entries
+    through its existing ``saveLayer()`` path). Songs without valid evidence return empty suggestions without
+    calling the runner.
+    """
+    layer = _normalize_story_layer(payload.get("story_layer") or payload.get("storyLayer") or {})
+    scenes = _scenes(payload)
+    scene_ids = [_scene_id(scene, index) for index, scene in enumerate(scenes)]
+    acts = layer.get("story_acts") or []
+    if not acts:
+        raise ValueError("Create the acts first; affect suggestions follow the scene plan's acts.")
+    act_id = str(payload.get("act_id") or "").strip()
+    if not act_id:
+        raise ValueError("act_id is required: affect suggestions are made one act at a time.")
+    act = next((item for item in acts if item.get("id") == act_id), None)
+    if not act:
+        raise ValueError(f"Act '{act_id}' does not exist.")
+    number_by_id = {sid: index + 1 for index, sid in enumerate(scene_ids)}
+    numbers = sorted(number_by_id[sid] for sid in act.get("scene_ids") or [] if sid in number_by_id)
+    if not numbers:
+        raise ValueError("This act has no scenes on the timeline.")
+    timed_notes = story_arc_timeline_notes({"scenes": [
+        {**scene, "scene_number": index + 1} for index, scene in enumerate(scenes)
+    ], "timeline_markers": payload.get("timeline_markers") or []})
+    plan = {entry["scene_id"]: dict(entry) for entry in layer.get("story_scene_plan") or []}
+    affect_evidence = affect_evidence_for_scenes(payload, scenes, scene_ids)
+    act_evidence = {number: affect_evidence.get(scene_ids[number - 1]) for number in numbers}
+    entries = [
+        {
+            "scene_id": scene_ids[number - 1],
+            "affect_suggestion": "",
+            "affect_analysis_id": "",
+        }
+        for number in numbers
+    ]
+    run_info = {}
+    if not any(act_evidence.values()):
+        return {
+            "story_layer": {"story_scene_plan": entries},
+            "entries": entries,
+            "scene_affect": {},
+            "suggestions": [],
+            "called": False,
+            "reason": "No valid observed audio affect evidence exists for this act. Nothing was suggested.",
+            "runner": "",
+            "used_model": "",
+        }
+    guidance = story_mode_lyric_guidance(layer.get("lyric_story_strength", 5))
+    names_by_id = {subject["id"]: subject["name"] for subject in story_cast(payload) if subject.get("id")}
+    instruction = affect_suggestion_instruction(
+        act_title=act["title"],
+        act_summary="\n".join(filter(None, [act.get("summary", ""), act_user_text(act)])),
+        scenes_text="\n".join(
+            _scene_line(n, scenes[n - 1], timed_notes, with_notes=True,
+                        affect_line=_affect_line(act_evidence.get(n)))
+            + _user_direction(plan.get(scene_ids[n - 1]) or {}, names_by_id)
+            for n in numbers
+        ),
+        cast_text=cast_lines(payload),
+        lyric_guidance=guidance,
+    )
+    replies = {}
+    if progress:
+        progress(0, 1, act["title"] or act["id"])
+    call = runner or _run
+    try:
+        raw, run_info = call(payload, instruction, label="Story Mode Affect Suggestion", max_new_tokens=1200,
+                             temperature=0.4, json_schema=AFFECT_SUGGESTION_SCHEMA)
+        for item in _parse(raw, "suggestions"):
+            try:
+                replies.setdefault(int(item.get("scene")), item)
+            except (TypeError, ValueError):
+                continue
+    except Exception as error:  # a failed suggestion step leaves every suggestion empty
+        print(f"[VRGDG Story Mode] Affect suggestion for {act_id} fell back to empty suggestions: {error}")
+    for index, number in enumerate(numbers):
+        evidence = act_evidence.get(number)
+        if not evidence:
+            continue
+        suggestion = _clean_scene_text((replies.get(number) or {}).get("suggestion") or "", 200)
+        if suggestion:
+            entries[index]["affect_suggestion"] = suggestion
+            entries[index]["affect_analysis_id"] = str(evidence.get("analysis_id") or "")
+    if progress:
+        progress(1, 1, "done")
+    return {
+        "story_layer": {"story_scene_plan": entries},
+        "entries": entries,
+        "scene_affect": {scene_ids[number - 1]: str(evidence.get("observation_text") or "")
+                         for number, evidence in act_evidence.items() if evidence},
+        "suggestions": [
+            {"scene": number, "suggestion": (replies.get(number) or {}).get("suggestion", "")}
+            for number in sorted(replies)
+        ],
+        "called": True,
+        "reason": "",
         "runner": run_info.get("runner", ""),
         "used_model": run_info.get("used_model", ""),
     }
