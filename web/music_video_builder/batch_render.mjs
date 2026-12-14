@@ -302,7 +302,12 @@ export function createBatchRender({
           progressSpan: span,
           batchLabel: `Render All ${index + 1}/${scenes.length}: ${segment.label || `Scene ${sceneIndex + 1}`}`,
           autoSaveAfter: false,
-          renderPhase: miniMaxProject && !forceVideos && hasUsableMiniMaxDraft(segment) ? "finalize" : renderPhase,
+          // A saved draft is finished with the Pass-2-only finalize phase, which the
+          // REF2VA MoE profile does not have: its draft is a Pass 1 preview only, so
+          // it always renders the full two-pass graph instead of finalizing.
+          renderPhase: miniMaxProject && !forceVideos && hasUsableMiniMaxDraft(segment)
+            && String(miniMaxH3SettingsForSegment(segment)?.experimental_profile || "") !== "ref2va_moe"
+            ? "finalize" : renderPhase,
           // Finalize was chosen for the user here, so a draft made with another model renders fresh instead.
           draftAutoFinalize: renderPhase !== "finalize",
           existingVideoAction: finalizeDrafts ? "overwrite" : forceVideos ? "backup" : "overwrite",

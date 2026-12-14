@@ -32,6 +32,7 @@ _VRGDG_SUBMODULES = (
     ".minimax.latent_manager",
     ".minimax.latent_continuation",
     ".minimax.chunked_pass2",
+    ".post_process.motion_recovery_nodes",
     ".agent_api",
 )
 
@@ -77,4 +78,3 @@ __all__ = [
     "NODE_DISPLAY_NAME_MAPPINGS",
     "WEB_DIRECTORY",
 ]
-

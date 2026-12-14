@@ -4,9 +4,14 @@ import { seedanceSceneAudioInput, seedanceSettings, seedanceStitchAudioItems, va
 import {
   getJson,
   postJson,
+  queueH3MoEPrompt,
   queueWorkflowPrompt,
+  freeH3MoECache,
+  H3_MOE_ROUTES,
+  H3_REF2VA_MOE_ROUTES,
   resolveComfyVideoPath,
   sceneVideoTimeoutMessage,
+  waitForH3MoEVideos,
   waitForVideos,
 } from "./comfy_api.mjs";
 import { DEFAULT_LTX_INGREDIENTS_HEIGHT, DEFAULT_LTX_INGREDIENTS_WIDTH } from "./constants.mjs";
@@ -16,6 +21,8 @@ import { applyOverlayAfterStitch } from "./overlay_render.mjs";
 import { applyThumbnailIntroAfterStitch, applyVideoIntroAfterStitch } from "./thumbnail.mjs";
 import { stitchIsFullVideo } from "./thumbnail_state.mjs";
 import { transitionsForStitch } from "./transition_actions.mjs";
+import { autoTaoMateCandidate } from "./taomate_auto.mjs";
+import { runMotionRecovery } from "./motion_recovery.mjs";
 import { looksForStitch } from "./look_actions.mjs";
 import { chooseBatchModeAction } from "./project_actions.mjs";
 import { audioMaskInUse } from "./audio_mask_store.mjs";
@@ -24,7 +31,13 @@ import { formatTime } from "./format.mjs";
 import { rtvReferenceImagePayload } from "./image_references.mjs";
 import { miniMaxI2VLastFrame, miniMaxI2VFramePaths } from "./minimax_keyframe_state.mjs";
 import { setButtonGroupState } from "./inspector.mjs";
-import { isMiniMaxH3LatentContinuationMode, miniMaxH3FrameSize, miniMaxH3ModeLabel, normalizeMiniMaxH3Mode, normalizeMiniMaxH3Pipeline } from "./minimax_h3.mjs";
+import {
+  isMiniMaxH3LatentContinuationMode,
+  miniMaxH3FrameSize,
+  miniMaxH3ModeLabel,
+  normalizeMiniMaxH3Mode,
+  normalizeMiniMaxH3Pipeline,
+} from "./minimax_h3.mjs";
 import { refmodPreviewUrl } from "./refmod_card.mjs";
 import { attachRefmodLabels, motionLengthWarnings, referencePayload } from "./refmod_labels.mjs";
 import { miniMaxDialogueOrderText } from "./minimax_prompt.mjs";
@@ -88,6 +101,8 @@ export function createVideoRender({
   flfRenderChainStartSource, gemmaThenCreateVideoButtons, generateI2VPromptForSegment, i2vAutoChainEnabled,
   i2vImagesFolder, i2vPrompt, i2vVideoSettingsForSegment, i2vVideoSettingsPayload, idLoraSceneContext,
   loadDirtyLatentBadges, ltx25RtvSceneOrdinal, miniMaxH3ContinuityModeForSegment, miniMaxH3ModeForSegment,
+  miniMaxH3Int8MoEProblems,
+  miniMaxH3Ref2VaMoEProblems,
   miniMaxH3PromptVisionImages, miniMaxH3SceneImageIsPromptInspiration, miniMaxH3SettingsForSegment,
   miniMaxOrderedImageReferenceItemsForSegment, miniMaxPrompt, miniMaxPromptReferenceMismatch,
   miniMaxReferenceKeysForSegment, miniMaxRefmodItemsForSegment, miniMaxRenderReferenceImagePaths, miniMaxSceneVideoButtons,
@@ -101,6 +116,44 @@ export function createVideoRender({
   usingSceneAudioMode, validateMiniMaxSceneReadyForVideo, validateSceneReadyForVideo,
   validateSrtTimingForSceneVideo, videoModeDisplayLabel, videoTriggerPhraseForSegment,
 }) {
+  async function applyAutomaticTaoMate(segment, progress, options = {}) {
+    if (options.renderPhase === "draft") return;
+    const projectFolder = String(projectInput.value || state.projectFolder || "").trim();
+    if (normalizeProjectVideoEngine(state.projectVideoEngine) === "minimax_h3") {
+      const original = String(selectedSegmentVideoPath(segment) || "").trim();
+      const config = await getJson(`/vrgdg/motion_recovery/config?project_folder=${encodeURIComponent(projectFolder)}`);
+      const enabled = typeof segment.motion_recovery_enabled === "boolean" ? segment.motion_recovery_enabled : Boolean(config.enabled);
+      const ranges = String(segment.motion_recovery_ranges || "");
+      const alreadyRecovered = segment.motion_recovery?.video_path === original && segment.motion_recovery?.ranges === ranges && JSON.stringify(segment.motion_recovery?.timing) === JSON.stringify([segment.start, segment.end]);
+      if (enabled && !alreadyRecovered) {
+        if (await autoSaveSessionQuiet("before automatic Motion Recovery") === false) throw new Error("Save the scene before Motion Recovery.");
+        const timing = JSON.stringify([segment.start, segment.end]);
+        const motion = await runMotionRecovery(projectFolder, segment, original, (message) => progress?.set(message, 98));
+        if (!motion || String(selectedSegmentVideoPath(segment) || "").trim() !== original || timing !== JSON.stringify([segment.start, segment.end]) || ranges !== String(segment.motion_recovery_ranges || "")) throw new Error("Scene changed during Motion Recovery; output was not selected.");
+        if (motion.didRepair) {
+          activateSegmentVideoPath(segment, original);
+          activateSegmentVideoPath(segment, motion.videoPath);
+          segment.video_cache_bust = Date.now();
+        }
+        segment.motion_recovery = { video_path: motion.didRepair ? motion.videoPath : original, source_path: motion.sourcePath || original, timing: JSON.parse(timing), ranges, did_repair: motion.didRepair, warnings: motion.warnings };
+        if (await autoSaveSessionQuiet("Motion Recovery scene complete") === false) throw new Error("Motion Recovery result could not be saved.");
+        if (motion.warnings.length) toast(`Motion Recovery: ${segment.label || "scene"}\n${motion.warnings.join("\n")}`, true);
+      }
+    }
+    const source = String(selectedSegmentVideoPath(segment) || "").trim();
+    const timing = JSON.stringify([segment.start, segment.end, segment.lyric_cue_map, segment.lyric_text, segment.lyric_instrumental, segment.lyric_no_lip_sync]);
+    if (segment.taomate_auto?.video_path === source && JSON.stringify(segment.taomate_auto?.timing) === timing) return;
+    const result = await autoTaoMateCandidate(projectFolder, segment, source, (message) => progress?.set(message, 98));
+    if (!result) return;
+    if (String(selectedSegmentVideoPath(segment) || "").trim() !== source || timing !== JSON.stringify([segment.start, segment.end, segment.lyric_cue_map, segment.lyric_text, segment.lyric_instrumental, segment.lyric_no_lip_sync])) {
+      throw new Error("Scene take changed during TaoMate processing; candidate was not selected.");
+    }
+    activateSegmentVideoPath(segment, result.videoPath);
+    segment.video_cache_bust = Date.now();
+    segment.taomate_auto = { video_path: result.videoPath, source_path: source, timing: JSON.parse(timing), warnings: result.warnings, uncovered_vocals: result.uncoveredVocals };
+    if (result.warnings.length) toast(`TaoMate: ${segment.label || "scene"}\n${result.warnings.join("\n")}`, true);
+  }
+
   async function renderSceneVideoWithProgress(segment, sceneIndex, progress, options = {}) {
     if (state.projectVideoEngine === "api_nodes") return renderApiSceneVideoWithProgress(segment, sceneIndex, progress, options);
     const editedAudio = await prepareEditedAudio(state, projectInput.value || state.projectFolder, { generation: true });
@@ -425,6 +478,7 @@ export function createVideoRender({
     // A fresh render matches the new timing again.
     segment.video_timing_invalidated = false;
     segment.scene_audio_render_dirty = false;
+    await applyAutomaticTaoMate(segment, progress, options);
     syncPreview(segment);
     render();
     if (options.autoSaveAfter !== false) {
@@ -514,6 +568,7 @@ export function createVideoRender({
       // A fresh render matches the new timing again.
       segment.video_timing_invalidated = false;
       segment.scene_audio_render_dirty = false;
+      await applyAutomaticTaoMate(segment, progress, options);
       syncPreview(segment);
       render();
       if (options.autoSaveAfter !== false) await autoSaveSessionQuiet("Seedance scene video complete");
@@ -713,13 +768,23 @@ export function createVideoRender({
     const exactAdvancedResolutionLine = options.exactAdvancedResolutionLine || "";
     const exactTwoPassLorasLine = draft || finalizing ? "" : options.exactTwoPassLorasLine || "";
     const restoreAudio = built.draft_restore_audio || options.restoreAudio || {};
-    const queued = await queueWorkflowPrompt(built.prompt);
+    // The standard path queues on the production server. The opt-in INT8 MoE
+    // profile passes its own queue/wait pair, which goes to the isolated
+    // experiment server through the backend proxy.
+    const queuePromptFn = options.queuePrompt || queueWorkflowPrompt;
+    const waitVideosFn = options.waitVideos || waitForVideos;
+    const experimentalLabel = String(options.experimentalLabel || "").trim();
+    const experimentalPrefix = experimentalLabel ? `${experimentalLabel}\n` : "";
+    const queued = await queuePromptFn(built.prompt, {
+      onStatus: (message) => progress?.set(`${experimentalPrefix}${message}`, pct(30)),
+      shouldCancel: () => state.batchCancelled,
+    });
     const promptId = queued?.prompt_id;
-    if (!promptId) throw new Error("ComfyUI queued MiniMax H3 but did not return a prompt_id.");
-    const videos = await waitForVideos(
+    if (!promptId) throw new Error(`${experimentalLabel || "ComfyUI"} queued MiniMax H3 but did not return a prompt_id.`);
+    const videos = await waitVideosFn(
       promptId,
       (message) => {
-        progress?.set(`${batchLabel}${draft ? "MiniMax H3 DRAFT — Pass 1 Only\n" : finalizing ? "MiniMax H3 Finalize — Pass 2 Only\n" : threePass ? "MiniMax H3 2 Pass Advanced (Base → MMH3 tiled upscale)\n" : twoPass ? "MiniMax H3 2 Pass (Stage 1 → Stage 2)\n" : ""}${message}${exactTwoPassStepsLine}${exactAdvancedResolutionLine}${exactTwoPassLorasLine}\nPrompt ID: ${promptId}`, pct(62));
+        progress?.set(`${batchLabel}${experimentalPrefix}${draft ? "MiniMax H3 DRAFT — Pass 1 Only\n" : finalizing ? "MiniMax H3 Finalize — Pass 2 Only\n" : threePass ? "MiniMax H3 2 Pass Advanced (Base → MMH3 tiled upscale)\n" : twoPass ? "MiniMax H3 2 Pass (Stage 1 → Stage 2)\n" : ""}${message}${exactTwoPassStepsLine}${exactAdvancedResolutionLine}${exactTwoPassLorasLine}\nPrompt ID: ${promptId}`, pct(62));
       },
       () => state.batchCancelled,
       null,
@@ -741,6 +806,10 @@ export function createVideoRender({
     const alignedVideoPath = resolveComfyVideoPath(video);
     if (!alignedVideoPath) {
       throw new Error("MiniMax H3 finished, but no aligned video path was found in history.");
+    }
+    if (options.syncLatents) {
+      progress?.set(`${batchLabel}Synchronizing the isolated scene latent for continuation...`, pct(78));
+      await options.syncLatents({ projectFolder, sceneNumber: slotNumber, promptId });
     }
 
     progress?.set(`${batchLabel}Trimming MiniMax H3 to the exact timeline boundaries...`, pct(82));
@@ -816,17 +885,25 @@ export function createVideoRender({
     // A fresh render matches the new timing again.
     segment.video_timing_invalidated = false;
     segment.scene_audio_render_dirty = false;
+    await applyAutomaticTaoMate(segment, progress, { ...options, renderPhase: draft ? "draft" : options.renderPhase });
     syncPreview(segment);
     render();
     loadDirtyLatentBadges();
     if (options.autoSaveAfter !== false) {
       await autoSaveSessionQuiet(options.autoSaveReason || "MiniMax H3 scene video complete");
     }
-    await postJson("/vrgdg/workflow_runner/cleanup_minimax_h3_output", {
-      output_folder: built.output_folder || "", project_folder: projectFolder, scene_number: slotNumber,
-    }, 120000).catch(error => console.warn("MiniMax scratch cleanup failed; files retained:", error));
+    if (!options.skipScratchCleanup) {
+      await postJson("/vrgdg/workflow_runner/cleanup_minimax_h3_output", {
+        output_folder: built.output_folder || "", project_folder: projectFolder, scene_number: slotNumber,
+      }, 120000).catch(error => console.warn("MiniMax scratch cleanup failed; files retained:", error));
+    }
+    if (options.freeCacheAfter) {
+      // The expert cache is ~17 GB of host RAM. Release it exactly as the
+      // experiment did; a failure here never invalidates the finished clip.
+      await (options.freeCache || freeH3MoECache)().catch(error => console.warn("INT8 MoE expert cache release failed:", error));
+    }
     progress?.set(
-      `${batchLabel}${draft ? "MiniMax H3 DRAFT ready — Pass 1 only." : threePass ? "MiniMax H3 2 Pass Advanced complete — MMH3 Pass 2 selected." : twoPass ? "MiniMax H3 learned-latent 2 Pass complete — final pass-2 video selected." : "MiniMax H3 scene ready."}${exactAdvancedResolutionLine}\n${segment.video_path}\n`
+      `${batchLabel}${experimentalPrefix}${draft ? "MiniMax H3 DRAFT ready — Pass 1 only." : threePass ? "MiniMax H3 2 Pass Advanced complete — MMH3 Pass 2 selected." : twoPass ? "MiniMax H3 learned-latent 2 Pass complete — final pass-2 video selected." : "MiniMax H3 scene ready."}${exactAdvancedResolutionLine}\n${segment.video_path}\n`
       + `Exact duration: ${finalDuration.toFixed(3)}s`,
       pct(100),
     );
@@ -834,6 +911,19 @@ export function createVideoRender({
   }
 
   async function renderMiniMaxSceneVideoWithProgress(segment, sceneIndex, progress, options = {}) {
+    // Draft phases on the experimental MoE profiles. REF2VA has a real Builder
+    // draft: a Pass 1-only preview on the non-Turbo expert, split with the same
+    // production draft splitter the standard two-pass profile uses. It has no
+    // Pass-2-only finalize phase (the refine pass needs the Pass 1 latent the
+    // draft already saved, and this profile renders both passes as one graph),
+    // and INT8 MoE is single pass, so neither supports finalize.
+    const experimentalProfileAtEntry = String(miniMaxH3SettingsForSegment(segment)?.experimental_profile || "");
+    if (options.renderPhase === "finalize" && (experimentalProfileAtEntry === "int8_moe" || experimentalProfileAtEntry === "ref2va_moe")) {
+      throw new Error(`The MiniMax H3 ${experimentalProfileAtEntry === "ref2va_moe" ? "REF2VA" : "INT8"} MoE (experimental) profile has no Pass-2-only finalize phase. ${experimentalProfileAtEntry === "ref2va_moe" ? "Render Drafts gives a Pass 1 preview; rendering the scene gives the full two-pass take." : "It renders the scene in one pass; render the scene instead."}`);
+    }
+    if (options.renderPhase === "draft" && experimentalProfileAtEntry === "int8_moe") {
+      throw new Error("The MiniMax H3 INT8 MoE (experimental) profile has no Builder draft phase. It renders the scene in one pass.");
+    }
     if (options.renderPhase === "finalize") {
       if (!hasUsableMiniMaxDraft(segment)) throw new Error("Render a draft for this scene before finalizing. A draft made before the timing changed is not reusable.");
       const built = await postJson("/vrgdg/workflow_runner/build_minimax_h3_finalize_prompt", {
@@ -878,6 +968,27 @@ export function createVideoRender({
     const timelineEnd = Number(segment?.end);
     const sceneDuration = timelineEnd - timelineStart;
     const miniMaxSettings = miniMaxH3SettingsForSegment(segment);
+    // The profile ids are MINIMAX_H3_INT8_MOE_PROFILE / MINIMAX_H3_REF2VA_MOE_PROFILE in minimax_h3.mjs.
+    const int8Moe = String(miniMaxSettings.experimental_profile || "") === "int8_moe";
+    const ref2vaMoe = String(miniMaxSettings.experimental_profile || "") === "ref2va_moe";
+    const isolatedMoe = int8Moe || ref2vaMoe;
+    if (int8Moe && typeof miniMaxH3Int8MoEProblems === "function") {
+      const problems = miniMaxH3Int8MoEProblems(miniMaxSettings);
+      if (problems.length) {
+        throw new Error(`MiniMax H3 INT8 MoE (experimental) cannot render this scene:\n- ${problems.join("\n- ")}`);
+      }
+    }
+    if (ref2vaMoe && typeof miniMaxH3Ref2VaMoEProblems === "function") {
+      // Input Audio needs a track; this is the same source the payload below
+      // sends as audio_path (edited audio first, then the scene/project track).
+      const sourceAudioCandidate = String(
+        editedAudio?.audio_path || segment?.custom_audio_path || currentProjectAudioPath() || audioInput.value || ""
+      ).trim();
+      const problems = miniMaxH3Ref2VaMoEProblems(miniMaxSettings, { audioPath: sourceAudioCandidate });
+      if (problems.length) {
+        throw new Error(`MiniMax H3 REF2VA MoE (experimental) cannot render this scene:\n- ${problems.join("\n- ")}`);
+      }
+    }
     const builtInAudio = miniMaxSettings.audio_mode === "built_in_audio";
     // The pipeline belongs to the whole project, and the RefMod pipeline has one mode.
     const refmodPipeline = normalizeMiniMaxH3Pipeline(state.miniMaxH3Settings?.pipeline) === "refmod";
@@ -1193,6 +1304,11 @@ export function createVideoRender({
         image_paths: imagePaths,
         video_references: videoReferences,
         pipeline: refmodPipeline ? "refmod" : "standard",
+        // The opt-in experimental profiles are explicit, never inferred from the
+        // route alone; the backend refuses a missing or mismatched value.
+        experimental_profile: miniMaxSettings.experimental_profile || "",
+        // The isolated build route returns a Pass 1-only draft graph when this says draft.
+        render_phase: options.renderPhase === "draft" ? "draft" : "full",
         ...(refmodPipeline ? { refmod_references: referencePayload(refmodItems) } : {}),
       };
       if (mode === "image_to_video") {
@@ -1206,16 +1322,28 @@ export function createVideoRender({
 
       const renderStartedAt = Date.now() / 1000 - 2;
       const built = await postJson(
-        options.renderPhase === "draft"
+        isolatedMoe
+          ? (ref2vaMoe ? H3_REF2VA_MOE_ROUTES.buildPrompt : H3_MOE_ROUTES.buildPrompt)
+          : options.renderPhase === "draft"
           ? "/vrgdg/workflow_runner/build_minimax_h3_draft_prompt"
           : threePass
           ? "/vrgdg/workflow_runner/build_minimax_h3_advanced_2pass_prompt"
           : twoPass
             ? "/vrgdg/workflow_runner/build_minimax_h3_2pass_prompt"
           : "/vrgdg/workflow_runner/build_minimax_h3_prompt",
-        { ...payload, draft_advanced: threePass, draft_restore_audio: maskedAudio ? { restore_audio_path: sourceAudioPath, restore_audio_start_seconds: Number.isFinite(sourceStartSeconds) ? Math.max(0, sourceStartSeconds) : timelineStart } : {} },
+        {
+          ...payload,
+          // The experimental profiles state their own pass explicitly. REF2VA
+          // uses the production two-pass graph; the FL2V INT8 profile is single.
+          ...(isolatedMoe ? { render_pass: ref2vaMoe ? miniMaxSettings.render_pass : "single" } : {}),
+          draft_advanced: threePass,
+          draft_restore_audio: maskedAudio ? { restore_audio_path: sourceAudioPath, restore_audio_start_seconds: Number.isFinite(sourceStartSeconds) ? Math.max(0, sourceStartSeconds) : timelineStart } : {},
+        },
         180000,
       );
+      if (isolatedMoe && Array.isArray(built.warnings) && built.warnings.length) {
+        toast(`MiniMax H3 ${ref2vaMoe ? "REF2VA" : "INT8"} MoE (experimental) warnings:\n- ${built.warnings.join("\n- ")}`, false);
+      }
       const missingRefmodLabels = built?.refmod?.labels_missing_from_prompt || [];
       if (missingRefmodLabels.length) {
         toast(`This scene's prompt does not use ${missingRefmodLabels.join(", ")}. Regenerate the scene prompt so every RefMod is named.`, true);
@@ -1226,6 +1354,9 @@ export function createVideoRender({
       const builtTurboSettings = built?.turbo_settings || {};
       const builtAdvancedSettings = built?.advanced_settings || {};
       const builtAdvancedResolution = built?.advanced_two_pass || {};
+      const chunkedPass2Line = built?.chunked_pass2?.enabled
+        ? `\nPass 2 in windows: ${built.chunked_pass2.windows} windows (${built.chunked_pass2.chunk_seconds}s chunks, ${built.chunked_pass2.overlap_seconds}s locked overlap)`
+        : "";
       const debugWorkflowPath = String(built?.debug_workflow_path || "").trim();
       const exactTwoPassSteps = (twoPass || threePass)
         ? {
@@ -1303,6 +1434,7 @@ export function createVideoRender({
         `${batchLabel}${options.renderPhase === "draft" ? "Queueing MiniMax H3 DRAFT — Pass 1 Only..." : threePass ? "Queueing MiniMax H3 2 Pass Advanced (Base → MMH3 tiled upscale)..." : twoPass ? "Queueing MiniMax H3 2 Pass (Stage 1 → Stage 2)..." : "Queueing MiniMax H3..."}\n`
         + `Timeline: ${sceneDuration.toFixed(3)}s\n`
         + `H3 render: ${Number(timing.h3_frame_count || 0)} frames`
+        + chunkedPass2Line
         + (options.renderPhase === "draft" ? "\nSaving the pass-1 preview and latent; pass 2 will not run." : threePass ? "\nThe MMH3 tiled/chunked Pass 2 video will be used for stitching." : twoPass ? "\nPass 1 is learned-latent upscaled and refined by pass 2; the final pass-2 video will be used for stitching." : "")
         + (options.renderPhase === "draft" ? `\nPass 1 steps: ${exactTwoPassSteps?.pass1}` : exactTwoPassStepsLine)
         + loraLine
@@ -1314,6 +1446,36 @@ export function createVideoRender({
       return await finishMiniMaxVideoRender(segment, sceneIndex, progress, built, {
         ...options, exactTwoPassStepsLine, exactAdvancedResolutionLine, exactTwoPassLorasLine,
         restoreAudio: maskedAudio ? { restore_audio_path: sourceAudioPath, restore_audio_start_seconds: Number.isFinite(sourceStartSeconds) ? Math.max(0, sourceStartSeconds) : timelineStart } : {},
+        ...(isolatedMoe ? {
+          queuePrompt: (prompt, queueOptions) => queueH3MoEPrompt(prompt, {
+            ...queueOptions,
+            renderPhase: options.renderPhase,
+            queueUrl: ref2vaMoe ? H3_REF2VA_MOE_ROUTES.queue : H3_MOE_ROUTES.queue,
+          }),
+          waitVideos: (promptId, onStatus, shouldCancel, findOutputFallback, waitOptions) => waitForH3MoEVideos(
+            promptId, onStatus, shouldCancel, findOutputFallback,
+            {
+              ...waitOptions,
+              historyUrl: ref2vaMoe ? H3_REF2VA_MOE_ROUTES.history : H3_MOE_ROUTES.history,
+              interruptUrl: ref2vaMoe ? H3_REF2VA_MOE_ROUTES.interrupt : H3_MOE_ROUTES.interrupt,
+            },
+          ),
+          freeCache: () => freeH3MoECache(ref2vaMoe ? H3_REF2VA_MOE_ROUTES.freeCache : H3_MOE_ROUTES.freeCache),
+          ...(ref2vaMoe ? {
+            syncLatents: ({ projectFolder, sceneNumber }) => postJson(H3_REF2VA_MOE_ROUTES.syncLatents, {
+              experimental_profile: "ref2va_moe",
+              project_folder: projectFolder,
+              scene_number: sceneNumber,
+            }, 120000),
+          } : {}),
+          experimentalLabel: ref2vaMoe
+            ? "MiniMax H3 REF2VA MoE (experimental, isolated server)"
+            : "MiniMax H3 INT8 MoE (experimental, isolated server)",
+          // The isolated server's output directory stays on disk for review; the
+          // production scratch cleanup route only knows its own VRGDG_MiniMaxH3 root.
+          skipScratchCleanup: true,
+          freeCacheAfter: true,
+        } : {}),
       });
     } catch (error) {
       segment.video_status = "error";
@@ -1340,6 +1502,25 @@ export function createVideoRender({
         await ensureSceneLutsAppliedBeforeStitch(overlaySegments, progress, options);
         await ensureSceneAdjustsAppliedBeforeStitch(overlaySegments, progress, options);
         await ensureSceneFilmGrainAppliedBeforeStitch(overlaySegments, progress, options);
+      }
+    }
+    const projectFolder = String(projectInput.value || state.projectFolder || "").trim();
+    const autoConfig = await getJson(`/vrgdg/taomate/auto_config?project_folder=${encodeURIComponent(projectFolder)}`);
+    if (autoConfig?.enabled || baseSegments.some((segment) => segment.taomate_enabled === true)) {
+      const saved = await autoSaveSessionQuiet("before automatic TaoMate coverage check");
+      if (saved === false) throw new Error("Could not save project before checking TaoMate coverage.");
+      for (const segment of baseSegments) {
+        const enabled = typeof segment.taomate_enabled === "boolean" ? segment.taomate_enabled : Boolean(autoConfig.enabled);
+        if (!enabled) continue;
+        const current = String(selectedSegmentVideoPath(segment) || "").trim();
+        if (!current) throw new Error(`${segment.label || "Scene"} has no rendered video for TaoMate.`);
+        const timing = JSON.stringify([segment.start, segment.end, segment.lyric_cue_map, segment.lyric_text, segment.lyric_instrumental, segment.lyric_no_lip_sync]);
+        if (segment.taomate_auto?.video_path === current && JSON.stringify(segment.taomate_auto?.timing) === timing) continue;
+        if (current.replaceAll('\\', '/').includes('/taomate_candidates/')) {
+          throw new Error(`${segment.label || "Scene"} has a TaoMate candidate without verified automatic vocal coverage. Select the original take and process it again.`);
+        }
+        await applyAutomaticTaoMate(segment, progress);
+        if (await autoSaveSessionQuiet("automatic TaoMate scene complete") === false) throw new Error("TaoMate result could not be saved; final stitch stopped.");
       }
     }
     const paths = baseSegments.map((segment) => String(selectedSegmentVideoPath(segment) || "").trim());

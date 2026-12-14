@@ -165,6 +165,10 @@ export function syncBuilderSessionSaveRevision(revision) {
   builderSessionSaveRevision = Math.max(builderSessionSaveRevision, Number(revision || 0) || 0);
 }
 
+export function getBuilderSessionSaveRevision() {
+  return builderSessionSaveRevision;
+}
+
 export const GEMMA_VIDEO_PROMPT_TIMEOUT_MS = 600000;
 export const GEMMA_VIDEO_ENHANCE_TIMEOUT_MS = 300000;
 
@@ -370,10 +374,15 @@ export async function waitForVideos(promptId, onStatus, shouldCancel, findOutput
   const started = Date.now();
   const timeoutHours = normalizeSceneRenderWaitHours(options.timeoutHours);
   const timeoutMs = timeoutHours * 60 * 60 * 1000;
+  // Standard renders read the production server; the opt-in INT8 MoE profile
+  // passes its own proxied history URL and never touches the production graph.
+  const historyUrl = typeof options.historyUrl === "function"
+    ? options.historyUrl
+    : (id) => `/history/${encodeURIComponent(id)}`;
   let lastFallbackCheck = 0;
   while (Date.now() - started < timeoutMs) {
     if (shouldCancel?.()) throw new Error("Stopped by user.");
-    const response = await api.fetchApi(`/history/${encodeURIComponent(promptId)}`);
+    const response = await api.fetchApi(historyUrl(promptId));
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(`History request failed (${response.status})`);
     const promptError = extractPromptErrorFromHistory(data, promptId);
@@ -576,6 +585,116 @@ export async function queueWorkflowPrompt(prompt, options = {}) {
     throw error;
   }
   return data;
+}
+
+// ---------------------------------------------------------------------------
+// Opt-in experimental INT8 MoE profile (isolated h3-moe-experiment server).
+// These routes only talk to the isolated server through the production backend
+// proxy; the standard w6a8 graph and its queue helpers above are untouched.
+// ---------------------------------------------------------------------------
+export const H3_MOE_PROFILE = "h3_int8_moe_experimental";
+export const H3_MOE_ROUTES = Object.freeze({
+  health: "/vrgdg/h3_int8_moe/health",
+  buildPrompt: "/vrgdg/workflow_runner/build_minimax_h3_int8_moe_prompt",
+  queue: "/vrgdg/h3_int8_moe/queue",
+  queueState: "/vrgdg/h3_int8_moe/queue",
+  history: (promptId) => `/vrgdg/h3_int8_moe/history/${encodeURIComponent(promptId)}`,
+  interrupt: "/vrgdg/h3_int8_moe/interrupt",
+  freeCache: "/vrgdg/h3_int8_moe/free_cache",
+});
+
+// Second opt-in experiment on the same isolated server: REF2VA production
+// 2 Pass with separate non-Turbo and Turbo4-folded experts. Separate routes
+// so neither profile can mask the other.
+export const H3_REF2VA_MOE_PROFILE = "h3_ref2va_moe_experimental";
+export const H3_REF2VA_MOE_ROUTES = Object.freeze({
+  health: "/vrgdg/h3_ref2va_moe/health",
+  buildPrompt: "/vrgdg/workflow_runner/build_minimax_h3_ref2va_moe_prompt",
+  queue: "/vrgdg/h3_ref2va_moe/queue",
+  queueState: "/vrgdg/h3_ref2va_moe/queue",
+  history: (promptId) => `/vrgdg/h3_ref2va_moe/history/${encodeURIComponent(promptId)}`,
+  syncLatents: "/vrgdg/h3_ref2va_moe/sync_latents",
+  interrupt: "/vrgdg/h3_ref2va_moe/interrupt",
+  freeCache: "/vrgdg/h3_ref2va_moe/free_cache",
+});
+
+function h3MoEQueueLists(data) {
+  return {
+    running: Array.isArray(data?.queue_running) ? data.queue_running : [],
+    pending: Array.isArray(data?.queue_pending) ? data.queue_pending : [],
+  };
+}
+
+export async function getH3MoEHealth(url = H3_MOE_ROUTES.health) {
+  return getJson(url);
+}
+
+export async function interruptH3MoE(url = H3_MOE_ROUTES.interrupt) {
+  return api.fetchApi(url, { method: "POST" }).catch(() => null);
+}
+
+export async function freeH3MoECache(url = H3_MOE_ROUTES.freeCache) {
+  return postJson(url, {}, 120000, { skipLlmSetup: true });
+}
+
+// One GPU is shared by both servers, so a scene is only queued once neither the
+// production nor the isolated queue is busy. Nothing is moved between them.
+export async function waitForH3MoEQueueIdle(onStatus, options = {}) {
+  const timeoutMs = Number(options.timeoutMs || 10 * 60 * 1000);
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (options.shouldCancel?.()) throw new Error("Stopped by user.");
+    const [production, isolated] = await Promise.all([
+      getComfyQueueStatus().catch(() => ({ running: [], pending: [] })),
+      getJson(H3_MOE_ROUTES.queueState).then(h3MoEQueueLists).catch(() => ({ running: [], pending: [] })),
+    ]);
+    if (!production.running.length && !production.pending.length && !isolated.running.length && !isolated.pending.length) {
+      return { production, isolated };
+    }
+    onStatus?.(
+      "Waiting for both ComfyUI queues to become idle (one GPU)...\n"
+      + `Production: ${production.running.length} running, ${production.pending.length} pending\n`
+      + `INT8 MoE experiment: ${isolated.running.length} running, ${isolated.pending.length} pending`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new Error("Timed out waiting for the ComfyUI queues to become idle. Nothing new was queued.");
+}
+
+export async function queueH3MoEPrompt(prompt, options = {}) {
+  await waitForH3MoEQueueIdle(options.onStatus, {
+    timeoutMs: options.idleTimeoutMs,
+    shouldCancel: options.shouldCancel,
+  });
+  if (options.shouldCancel?.()) throw new Error("Stopped by user.");
+  // No memory-cleanup stripping and no partner API credentials: this route is
+  // the isolated experiment server only. The REF2VA profile passes its own
+  // queue route; both land on the same isolated server.
+  return postJson(options.queueUrl || H3_MOE_ROUTES.queue, {
+    prompt,
+    client_id: api.clientId || app?.clientId || "",
+    // The isolated routes validate a draft as a Pass 1 preview and a final graph
+    // as a complete two-pass graph, so the phase has to travel with the prompt.
+    render_phase: options.renderPhase === "draft" ? "draft" : "full",
+  }, 180000, {
+    skipLlmSetup: true,
+  });
+}
+
+export async function waitForH3MoEVideos(promptId, onStatus, shouldCancel, findOutputFallback = null, options = {}) {
+  let interrupted = false;
+  const cancel = () => {
+    const cancelled = Boolean(shouldCancel?.());
+    if (cancelled && !interrupted) {
+      interrupted = true;
+      interruptH3MoE(options.interruptUrl || H3_MOE_ROUTES.interrupt).catch(() => null);
+    }
+    return cancelled;
+  };
+  return waitForVideos(promptId, onStatus, cancel, findOutputFallback, {
+    ...options,
+    historyUrl: options.historyUrl || H3_MOE_ROUTES.history,
+  });
 }
 
 // One line per node ComfyUI found a problem with: its class, what is wrong, and for an input the name and the value it got

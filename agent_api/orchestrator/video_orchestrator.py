@@ -13,6 +13,8 @@ import folder_paths
 
 from ...builder.audio import _find_ffmpeg_path
 from ...builder import audio_stems, media as builder_media
+from ...post_process.taomate_jobs import auto_enabled, scene_auto_enabled, run_auto_job
+from ...post_process.motion_recovery import enabled as motion_enabled, run_auto_job as run_motion_job
 from ...runner import ltx_workflows, minimax_inputs, minimax_workflows, video_files
 from ...runner.minimax_drafts import _build_minimax_draft, _build_minimax_finalize
 from ...runner.minimax_redecode import build_redecode_graph, redecode_crf
@@ -694,6 +696,49 @@ async def render_scene_video_async(
                     thumbs.append(collect_res["backup_thumbnail_path"])
         save_res = _persist_session(folder, session)
 
+    motion_warnings = []
+    if phase != 'draft' and 'minimax' in mode and motion_enabled(folder, target_seg):
+        original_path = final_video_path
+        original_timing = [target_seg.get('start'), target_seg.get('end')]
+        original_ranges = str(target_seg.get('motion_recovery_ranges') or '')
+        if manager and job:
+            manager.update_progress(job.id, 95.0, 'motion_recovery', scene_id=scene_id, message='Applying T8 Motion Recovery...')
+        motion_result = await asyncio.to_thread(run_motion_job, folder, original_path, target_seg)
+        motion_warnings = list(motion_result.get('warnings') or [])
+        with _BUILDER_SAVE_LOCK:
+            _, session = _get_active_session_and_folder(project_id)
+            target_seg = next((s for s in session.get('segments', []) if s.get('id') == scene_id), None)
+            if not target_seg or target_seg.get('video_path') != original_path or [target_seg.get('start'), target_seg.get('end')] != original_timing or str(target_seg.get('motion_recovery_ranges') or '') != original_ranges:
+                raise ValidationError('Scene changed during Motion Recovery; result was not selected.')
+            if motion_result.get('did_repair'):
+                final_video_path = motion_result['output_video_path']
+                apply_scene_video(target_seg, final_video_path, final_thumbnail_path or '')
+            target_seg['motion_recovery'] = {'video_path': final_video_path, 'source_path': original_path,
+                                              'timing': original_timing, 'ranges': str(target_seg.get('motion_recovery_ranges') or ''),
+                                              'did_repair': bool(motion_result.get('did_repair')), 'warnings': motion_warnings}
+            save_res = _persist_session(folder, session)
+
+    taomate_warnings = []
+    if phase != 'draft' and scene_auto_enabled(folder, target_seg):
+        original_path = final_video_path
+        original_timing = copy.deepcopy({k: target_seg.get(k) for k in ('start', 'end', 'lyric_cue_map', 'lyric_text', 'lyric_instrumental', 'lyric_no_lip_sync')})
+        if manager and job:
+            manager.update_progress(job.id, 96.0, 'taomate', scene_id=scene_id, message='Applying TaoMate to scene...')
+        result = await asyncio.to_thread(run_auto_job, folder, original_path, target_seg)
+        taomate_warnings = list(result.get('warnings') or [])
+        for cue in result.get('uncovered_vocals') or []:
+            taomate_warnings.append(f"Vocal cue {cue.get('text') or '(untitled)'} has {len(cue.get('missing_frames') or [])} untreated frame(s).")
+        with _BUILDER_SAVE_LOCK:
+            _, session = _get_active_session_and_folder(project_id)
+            target_seg = next((s for s in session.get('segments', []) if s.get('id') == target_seg.get('id')), None)
+            if not target_seg or target_seg.get('video_path') != original_path or original_timing != {k: target_seg.get(k) for k in original_timing}:
+                raise ValidationError('Scene changed during TaoMate processing; candidate was not selected.')
+            final_video_path = result['output_video_path']
+            apply_scene_video(target_seg, final_video_path, final_thumbnail_path or '')
+            target_seg['taomate_auto'] = {'video_path': final_video_path, 'source_path': original_path, 'warnings': result.get('warnings', []), 'uncovered_vocals': result.get('uncovered_vocals', []),
+                                           'timing': [target_seg.get(k) for k in ('start', 'end', 'lyric_cue_map', 'lyric_text', 'lyric_instrumental', 'lyric_no_lip_sync')]}
+            save_res = _persist_session(folder, session)
+
     if "minimax" in mode and phase != "redecode":
         # A re-decode leaves the latent as it was, so the next scene's continuation from it stays valid.
         from ...minimax.latent_manager import SceneLatentManager
@@ -711,6 +756,8 @@ async def render_scene_video_async(
         "history_index": target_seg["video_history_index"],
         "history_count": len(target_seg["video_history"]),
         "render_phase": phase,
+        "taomate_warnings": taomate_warnings,
+        "motion_recovery_warnings": motion_warnings,
         "draft_id": graph_res.get("draft_id", "") if phase == "draft" else "",
         "redecode": graph_res.get("redecode") if phase == "redecode" else None,
         # What the graph builder decided for pass 2 (enabled, windows, reason). None when the graph reports nothing.
@@ -1319,6 +1366,17 @@ def build_stitch_payload(
         )
     if not selected:
         raise ValidationError("No scene video files available to stitch.")
+    if auto_enabled(folder) or any(scene_auto_enabled(folder, s) for _, s, _ in selected):
+        unverified = []
+        for index, segment, path in selected:
+            if not scene_auto_enabled(folder, segment):
+                continue
+            marker = segment.get('taomate_auto') or {}
+            timing = [segment.get(k) for k in ('start', 'end', 'lyric_cue_map', 'lyric_text', 'lyric_instrumental', 'lyric_no_lip_sync')]
+            if marker.get('video_path') != path or marker.get('timing') != timing:
+                unverified.append(str(segment.get('id') or index + 1))
+        if unverified:
+            raise ValidationError('TaoMate has not verified all selected scenes; final stitch stopped.', details={'unverified_scenes': unverified})
 
     minimax_project = str(session.get("video_engine") or "").strip().lower() == "minimax_h3"
     if audio == "auto":

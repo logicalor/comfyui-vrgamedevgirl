@@ -5,12 +5,16 @@ import { applyGlobalLlmKeys, bindGlobalLlmKeys, rememberGlobalLlmKeys } from "./
 import { createMusicVideoBuilderLuts } from "../VRGDG_MusicVideoBuilderLUTs.js";
 import { createPostProcessComparePreview } from "../VRGDG_PostProcessComparePreview.js";
 import { createFaceFixTool } from "../VRGDG_FaceFixUI.js?v=20260716-1";
+import { createTaoMateTool } from "./taomate_tool.mjs";
+import { autoTaoMateCandidate } from "./taomate_auto.mjs";
+import { createMotionRecoveryTool, runMotionRecovery } from "./motion_recovery.mjs";
 
 import { normalizeOverlayTrackState } from "../VRGDG_OverlayTrack.js";
 import { normalizeOverlayLayerTrack } from "./overlay_layers.mjs";
 import "./styles.mjs";
 import {
   DEFAULT_SCENE_RENDER_WAIT_HOURS,
+  getBuilderSessionSaveRevision,
   getJson,
   makeEditorImageUrl,
   makeImageViewUrl,
@@ -40,7 +44,7 @@ import {
 } from "./controls.mjs";
 import { pickProjectSessionFile, showInfoModal, showLastProgressWindow, showLoadProjectModal, showModelDownloadModal, showTextInputModal } from "./dialogs.mjs";
 import { addMossImageOption, createMossImagePanel, MOSS_PANEL_LABEL } from "./moss_image_panel.mjs";
-import { cloneMiniMaxH3Settings } from "./minimax_h3.mjs";
+import { cloneMiniMaxH3Settings, miniMaxH3Int8MoEProblems, miniMaxH3Ref2VaMoEProblems } from "./minimax_h3.mjs";
 import { DEFAULT_KREA2_REFERENCE_SETTINGS } from "./models.mjs";
 import { defaultNotificationSettings } from "./notifications.mjs";
 import { createLyricReview } from "./lyric_review.mjs";
@@ -107,7 +111,8 @@ import { createMediaImport, installFileDropNavigationGuard } from "./media_impor
 import { createProjectFiles, wireContextFileInputs } from "./project_files.mjs";
 import { createLyricCues } from "./lyric_cues.mjs";
 import { applyLyricSectionsFromReferenceText, createLyricTranscription } from "./lyric_transcription.mjs";
-import { applyTimingWithSaveBoundary, buildAppliedState, openTimingStemsPanel, timingStemsNextOverlays } from "./timing_stems.mjs";
+import { applyTimingWithSaveBoundary, buildAppliedState, normalizeTimingStemSettings, openTimingStemsPanel, timingStemsNextOverlays } from "./timing_stems.mjs";
+import { scenePlannerApplyCommitPayload } from "./scene_planner.mjs";
 import { createImageGeneration, zEnhancePayloadFromSettings } from "./image_generation.mjs";
 import { captureVideoFrameDataUrl, createTimelineActions, parseBulkTimeValue } from "./timeline_actions.mjs";
 import { createProjectActions } from "./project_actions.mjs";
@@ -150,7 +155,7 @@ import { createProjectSetup } from "./project_setup.mjs";
 import { createBeatCalibration } from "./beat_calibration.mjs";
 import { createLlmPopout } from "./llm_popout.mjs";
 import { createVideoPopout } from "./video_popout.mjs";
-import { createTimelineState, normalizeTimelineMarkers } from "./timeline_state.mjs";
+import { createTimelineState, normalizeTimelineMarkers, activateSegmentVideoPath } from "./timeline_state.mjs";
 import { createUiProfileActions } from "./ui_profiles.mjs";
 import { createMiniMaxReferences } from "./minimax_references.mjs";
 import { createIdLoraBuilder } from "./id_lora_builder.mjs";
@@ -556,6 +561,109 @@ export function openBuilder(node, options = {}) {
     },
   });
   toolsPane.append(makeToolRow(faceFixTool.button, "Repair blurry distant faces with Z-Enhanced anchors and temporally consistent LTX face-video processing."));
+  const taoMateTool = createTaoMateTool({
+    toast,
+    getContext: () => {
+      const segment = activeSegment();
+      return { segmentId: String(segment?.id || ""), videoPath: String(selectedSegmentVideoPath(segment) || ""), projectFolder: String(projectInput.value || ""), sceneOverride: segment?.taomate_enabled };
+    },
+    setSceneOverride: async (value) => {
+      const segment = activeSegment();
+      if (!segment?.id) throw new Error("Select a scene first.");
+      const previous = segment.taomate_enabled;
+      segment.taomate_enabled = value;
+      if (await autoSaveSessionQuiet("TaoMate scene setting") === false) {
+        segment.taomate_enabled = previous;
+        throw new Error("Scene setting could not be saved. Reload the project and try again.");
+      }
+    },
+    applyExisting: async (onStatus) => {
+      const segment = activeSegment();
+      const project = String(projectInput.value || "").trim();
+      const source = String(selectedSegmentVideoPath(segment) || "").trim();
+      if (!segment?.id || !source || !project) throw new Error("Select a scene with a rendered video first.");
+      if (source.replaceAll('\\', '/').includes('/taomate_candidates/')) throw new Error("This scene already uses a TaoMate result. Select the original take before processing again.");
+      if (await autoSaveSessionQuiet("before TaoMate scene post-processing") === false) throw new Error("Save the project before processing this scene.");
+      const timing = JSON.stringify([segment.start, segment.end, segment.lyric_cue_map, segment.lyric_text, segment.lyric_instrumental, segment.lyric_no_lip_sync]);
+      const result = await autoTaoMateCandidate(project, segment, source, onStatus);
+      if (!result) throw new Error("TaoMate is off for this scene. Turn it on in the project or scene setting.");
+      if (String(selectedSegmentVideoPath(segment) || "").trim() !== source || timing !== JSON.stringify([segment.start, segment.end, segment.lyric_cue_map, segment.lyric_text, segment.lyric_instrumental, segment.lyric_no_lip_sync])) throw new Error("The scene changed during processing; the result was not selected.");
+      pushHistory();
+      activateSegmentVideoPath(segment, result.videoPath);
+      segment.taomate_auto = { video_path: result.videoPath, source_path: source, timing: JSON.parse(timing), warnings: result.warnings, uncovered_vocals: result.uncoveredVocals };
+      segment.video_cache_bust = Date.now();
+      segment.preview_mode = "video";
+      segment.video_status = "done";
+      setActiveSegment(segment);
+      syncPreview(segment);
+      render();
+      if (await autoSaveSessionQuiet("TaoMate scene finalized") === false) throw new Error("TaoMate finished but the selection could not be saved. Reload and retry.");
+      return result;
+    },
+  });
+  toolsPane.append(makeToolRow(taoMateTool.button, "Configure TaoMate post-processing and apply it to the selected scene."));
+  const motionTool = createMotionRecoveryTool({
+    toast,
+    getContext: () => {
+      const segment = activeSegment();
+      return { segmentId: String(segment?.id || ""), projectFolder: String(projectInput.value || ""), sceneOverride: segment?.motion_recovery_enabled, ranges: segment?.motion_recovery_ranges };
+    },
+    setSceneOverride: async (value) => {
+      const segment = activeSegment();
+      if (!segment?.id) throw new Error("Select a scene first.");
+      const previous = segment.motion_recovery_enabled;
+      segment.motion_recovery_enabled = value;
+      if (await autoSaveSessionQuiet("Motion Recovery scene setting") === false) {
+        segment.motion_recovery_enabled = previous;
+        throw new Error("Scene setting could not be saved. Reload and retry.");
+      }
+    },
+    setRanges: async (value) => {
+      const segment = activeSegment();
+      if (!segment?.id) throw new Error("Select a scene first.");
+      const previous = segment.motion_recovery_ranges;
+      segment.motion_recovery_ranges = value;
+      if (await autoSaveSessionQuiet("Motion Recovery ranges") === false) {
+        segment.motion_recovery_ranges = previous;
+        throw new Error("Motion ranges could not be saved. Reload and retry.");
+      }
+    },
+    applyExisting: async (onStatus) => {
+      const segment = activeSegment();
+      const project = String(projectInput.value || "").trim();
+      const source = String(selectedSegmentVideoPath(segment) || "").trim();
+      if (!segment?.id || !project || !source) throw new Error("Select a scene with a rendered video first.");
+      if (await autoSaveSessionQuiet("before Motion Recovery") === false) throw new Error("Save the project before processing this scene.");
+      const timing = JSON.stringify([segment.start, segment.end]);
+      const ranges = String(segment.motion_recovery_ranges || "");
+      const result = await runMotionRecovery(project, segment, source, onStatus);
+      if (!result) throw new Error("Motion Recovery is off for this scene. Turn it on in the project or scene setting.");
+      if (String(selectedSegmentVideoPath(segment) || "").trim() !== source || timing !== JSON.stringify([segment.start, segment.end]) || ranges !== String(segment.motion_recovery_ranges || "")) throw new Error("The scene changed during processing; the result was not selected.");
+      if (!result.didRepair) {
+        segment.motion_recovery = { video_path: source, source_path: result.sourcePath || source, timing: JSON.parse(timing), ranges, did_repair: false, warnings: result.warnings };
+        if (await autoSaveSessionQuiet("Motion Recovery scene checked") === false) throw new Error("Motion Recovery check could not be saved.");
+        return result;
+      }
+      pushHistory();
+      activateSegmentVideoPath(segment, source);
+      activateSegmentVideoPath(segment, result.videoPath);
+      segment.motion_recovery = { video_path: result.videoPath, source_path: result.sourcePath || source, timing: JSON.parse(timing), ranges, did_repair: true, warnings: result.warnings };
+      segment.video_cache_bust = Date.now(); segment.preview_mode = "video"; segment.video_status = "done";
+      setActiveSegment(segment); syncPreview(segment); render();
+      if (await autoSaveSessionQuiet("Motion Recovery scene finalized") === false) throw new Error("Motion Recovery finished but the selection could not be saved.");
+      const tao = await autoTaoMateCandidate(project, segment, result.videoPath, onStatus);
+      if (tao) {
+        if (String(selectedSegmentVideoPath(segment) || "").trim() !== result.videoPath || timing !== JSON.stringify([segment.start, segment.end])) throw new Error("Scene changed during TaoMate; its output was not selected.");
+        activateSegmentVideoPath(segment, tao.videoPath);
+        segment.taomate_auto = { video_path: tao.videoPath, source_path: result.videoPath, timing: [segment.start, segment.end, segment.lyric_cue_map, segment.lyric_text, segment.lyric_instrumental, segment.lyric_no_lip_sync], warnings: tao.warnings, uncovered_vocals: tao.uncoveredVocals };
+        segment.video_cache_bust = Date.now(); syncPreview(segment); render();
+        if (await autoSaveSessionQuiet("TaoMate after Motion Recovery") === false) throw new Error("TaoMate finished but the selection could not be saved.");
+        result.warnings.push(...tao.warnings);
+      }
+      return result;
+    },
+  });
+  toolsPane.append(makeToolRow(motionTool.button, "Configure experimental T8 motion recovery and apply it before TaoMate."));
   const {
     editI2VMotionJsonButton, editPromptJsonButton, editStoryIdeaButton, editSubjectSceneButton,
     editThemeStyleButton, ernieImageTriggerInput, fluxImageTriggerInput,
@@ -753,12 +861,15 @@ export function openBuilder(node, options = {}) {
     advancedTwoPassControls, miniMaxAccelerationControls, miniMaxAddSpeakerCueButton,
     miniMaxAdvancedLatentUpscalerPicker, miniMaxAdvancedSettings, miniMaxAdvancedVramPreset, miniMaxAspectRatio, miniMaxAudioMode,
     miniMaxAudioNote, miniMaxAudioVaePicker, miniMaxAutoTimeAllScenesButton, miniMaxAutoTimeBeforePrompt,
+    miniMaxRefreshApprovedTimingsButton,
     miniMaxClipPicker, miniMaxContinuityMode, miniMaxContinuityNote, miniMaxContinuitySection, miniMaxContinuityPromptFromLastFrame,
     miniMaxCooldownFrames, miniMaxCreatePromptButton, miniMaxDenoise, miniMaxDiffusionModelPicker, miniMaxEnhancePromptButton,
     miniMaxEasyCacheBypass, miniMaxEasyCacheEndPercent, miniMaxEasyCacheReuseThreshold,
     miniMaxEasyCacheSettings, miniMaxEasyCacheStartPercent, miniMaxEasyCacheVerbose,
     miniMaxEditContinuityPromptInstructionsButton, miniMaxEditInstructionsButton, miniMaxEnginePanel,
     miniMaxFp16Accumulation, miniMaxImageModeSource, miniMaxKeyframes, miniMaxContinuationDirection, miniMaxContinuationDirectionField, miniMaxPromptAutoNote,
+    miniMaxInt8MoeCheckbox, miniMaxInt8MoeNote,
+    miniMaxRef2vaMoeCheckbox, miniMaxRef2vaMoeNote,
     miniMaxContinuationStart, miniMaxContinuationStartField, miniMaxContinuationStartValue,
     miniMaxLatentContextFrames, miniMaxLatentContinuationRow,
     miniMaxLatentStatusPill, miniMaxLocationTransitionControls, miniMaxLocationTransitionCustom,
@@ -1047,6 +1158,9 @@ export function openBuilder(node, options = {}) {
     sceneSelectionUsesGlobalAudio: false,
     timingFrozen: false,
     timingStems: null,
+    // The Timing Stems panel's own options. Saved with the project session and handed back to the
+    // panel, so closing it or reloading ComfyUI does not reset the engine, padding or switches.
+    timingStemSettings: normalizeTimingStemSettings(),
     // Timeline scenes are locked against dragging unless this browser turned that off.
     timelineDragLocked: savedSceneDragLock(),
     srtMode: false,
@@ -1439,6 +1553,8 @@ export function openBuilder(node, options = {}) {
     miniMaxDiffusionModelPicker, miniMaxEasyCacheBypass, miniMaxEasyCacheEndPercent,
     miniMaxEasyCacheReuseThreshold, miniMaxEasyCacheSettings, miniMaxEasyCacheStartPercent,
     miniMaxEasyCacheVerbose, miniMaxEditInstructionsButton, miniMaxFp16Accumulation, miniMaxImageModeSource, miniMaxKeyframes,
+    miniMaxInt8MoeCheckbox, miniMaxInt8MoeNote,
+    miniMaxRef2vaMoeCheckbox, miniMaxRef2vaMoeNote,
     miniMaxContinuationDirection, miniMaxContinuationDirectionField, miniMaxPromptAutoNote, miniMaxContinuationStart,
     miniMaxContinuationStartField, miniMaxContinuationStartValue, miniMaxLatentContextFrames,
     miniMaxLatentContinuationRow, miniMaxLatentStatusPill,
@@ -2060,13 +2176,16 @@ export function openBuilder(node, options = {}) {
   const {
     applyMappedTriggerPhrases, autoTimeAllMiniMaxSingerScenes, autoTimeMiniMaxSingerCuesForSegment,
     createScenesFromTimestampedLyrics, flfSameLocationCameraDiversityDirection, playSingerCueRange,
-    prepareSceneAudioClipForTimestamping, projectLyricNotesPath, syncLyricAndSubjectNoteFiles,
+    prepareSceneAudioClipForTimestamping, projectLyricNotesPath, refreshApprovedTimingsForAllScenes,
+    syncLyricAndSubjectNoteFiles,
     transcribeExistingScenesWithOptions, transcribeLyricsForTimeline,
   } = createLyricTranscription({
     activeProjectFolderForSave, audio, audioInput, autoSaveSessionQuiet, buildShotAlignedSingerCueMap,
     createProgressWindow, currentVideoMode, flfTransitionLoraActive, formatLyricSegmentText,
-    miniMaxAutoTimeAllScenesButton, normalizeLyricCueMapForSegment, previousAutoChainSourceSegment,
+    miniMaxAutoTimeAllScenesButton, miniMaxH3ModeForSegment: (...args) => miniMaxH3ModeForSegment(...args),
+    miniMaxRefreshApprovedTimingsButton, normalizeLyricCueMapForSegment, previousAutoChainSourceSegment,
     projectInput, projectPromptsPath, pushHistory, renderMiniMaxSpeakerAssignmentPanel, saveSession,
+    runMiniMaxH3PromptGeneration: (...args) => runMiniMaxH3PromptGeneration(...args),
     sceneDisplayName, segmentMappedLocationReference, segmentMappedLocationText,
     selectedPerformerSubjectsForSegment, state, syncInspector, updateAudioScrubbers,
     ensureAutoTimedSingerCuesBeforePrompt: (...args) => ensureAutoTimedSingerCuesBeforePrompt(...args),
@@ -2175,14 +2294,180 @@ export function openBuilder(node, options = {}) {
 
   // Vocal timing stems: extra stems that supply lyric timing only. Applying approved timing goes through
   // the same state shape as Load SRT; the main audio and existing scene content are left alone.
+  // Settings saves are chained so two quick toggles cannot race the session writer's revision check.
+  let timingStemSettingsSaveChain = Promise.resolve();
+  const persistTimingStemSettings = (settings) => {
+    state.timingStemSettings = normalizeTimingStemSettings(settings);
+    timingStemSettingsSaveChain = timingStemSettingsSaveChain.catch(() => {}).then(async () => {
+      const saved = await saveSession({ quiet: true, deferDerived: true });
+      // saveSession is quiet here, so a failed save returns null instead of throwing. Report it so the
+      // panel warns instead of pretending the choice will survive a reload.
+      if (!saved) {
+        return { ok: false, message: "The timing settings could not be saved with the project, so they will reset when the panel is reopened." };
+      }
+      // A stale save already raised its own warning toast in saveSession; do not raise a second one.
+      if (saved.stale) return { ok: false, message: "" };
+      return { ok: true };
+    });
+    return timingStemSettingsSaveChain;
+  };
+  // The scene planner's apply hook. It mutates the timeline only with the server-compiled scene objects,
+  // saves the session, then lets /apply_commit write the compiled scene SRT under the one-time token.
+  // No prompt generation, render, main-audio or approved-SRT write happens here; derived prompt files are
+  // deliberately not regenerated because the compiled scenes carry no prompts.
+  const applyScenePlan = async ({ plan, guidance = "", useBeats = true } = {}) => {
+    const planId = String(plan?.plan_id || "");
+    if (!planId) throw new Error("There is no scene plan to apply.");
+    const projectFolder = activeProjectFolderForSave?.() || state.projectFolder || projectInput.value || "";
+    if (!projectFolder) throw new Error("Create or load a project before applying a scene plan.");
+    await whenBuilderSessionSavesIdle();
+    const baseRevision = Number(getBuilderSessionSaveRevision());
+    if (!Number.isInteger(baseRevision) || baseRevision < 0) {
+      throw new Error("The project save revision is unavailable. Save the project, then apply the plan.");
+    }
+    const plannerBase = "/vrgdg/music_builder/timing_stems/planner";
+    const preview = await postJson(`${plannerBase}/apply_preview`, {
+      project_folder: projectFolder,
+      plan_id: planId,
+      expected_save_revision: baseRevision,
+      guidance: String(guidance || ""),
+      use_beats: Boolean(useBeats),
+    }, 60000);
+    const confirmation = preview?.confirmation && typeof preview.confirmation === "object" ? preview.confirmation : {};
+    const applied = await postJson(`${plannerBase}/apply`, {
+      project_folder: projectFolder,
+      plan_id: planId,
+      plan_hash: String(plan?.hashes?.plan_hash || ""),
+      source_snapshot_hash: String(plan?.hashes?.source_snapshot_hash || ""),
+      planning_input_hash: String(plan?.hashes?.planning_input_hash || ""),
+      expected_save_revision: baseRevision,
+      confirm: true,
+      acknowledge_replace: confirmation.acknowledge_replace === true,
+      acknowledge_overlays: confirmation.acknowledge_overlays === true,
+      guidance: String(guidance || ""),
+      use_beats: Boolean(useBeats),
+    }, 120000);
+    const scenes = Array.isArray(applied?.scenes) ? applied.scenes : [];
+    if (!scenes.length) throw new Error("The apply response did not include compiled scenes.");
+    if (Number(applied.scene_count) && Number(applied.scene_count) !== scenes.length) {
+      throw new Error("The apply response scene count does not match its compiled scenes.");
+    }
+    const applyToken = String(applied.apply_token || "");
+    if (!applyToken) throw new Error("The apply response did not include a one-time commit token.");
+    const cloneForApply = (value) => {
+      try {
+        return typeof structuredClone === "function" ? structuredClone(value) : JSON.parse(JSON.stringify(value));
+      } catch {
+        return value;
+      }
+    };
+    // The server compiled these scene objects; the browser adds only runtime defaults. It never
+    // recomputes times, cue maps or provenance from its own timeline.
+    const compiledSegments = scenes.map((scene) => ensureSegmentRuntimeFields(cloneForApply(scene)));
+    const expectedSceneCount = Number(applied.scene_count || compiledSegments.length);
+    let savedRevision = baseRevision;
+    const snapshot = {
+      segments: cloneForApply(state.segments),
+      overlaySegments: cloneForApply(state.overlaySegments),
+      overlayTrack: cloneForApply(state.overlayTrack),
+      overlayLayerTrack: cloneForApply(state.overlayLayerTrack),
+      overlayLayers: cloneForApply(state.overlayLayers),
+      timingFrozen: state.timingFrozen,
+      srtMode: state.srtMode,
+      srtPath: state.srtPath,
+      activeId: state.activeId,
+      activeTrack: state.activeTrack,
+      duration: state.duration,
+      showTimelineLyricNotes: state.showTimelineLyricNotes,
+    };
+    const restoreSnapshot = () => {
+      state.segments = snapshot.segments;
+      state.overlaySegments = snapshot.overlaySegments;
+      state.overlayTrack = snapshot.overlayTrack;
+      state.overlayLayerTrack = snapshot.overlayLayerTrack;
+      state.overlayLayers = snapshot.overlayLayers;
+      state.timingFrozen = snapshot.timingFrozen;
+      state.srtMode = snapshot.srtMode;
+      state.srtPath = snapshot.srtPath;
+      state.activeId = snapshot.activeId;
+      state.activeTrack = snapshot.activeTrack;
+      state.duration = snapshot.duration;
+      state.showTimelineLyricNotes = snapshot.showTimelineLyricNotes;
+      syncOverlayTrackControls();
+      syncLyricNoteControls();
+      syncInspector();
+      render();
+    };
+    return applyTimingWithSaveBoundary({
+      expectedSceneCount,
+      applyState: () => {
+        pushHistory();
+        state.segments = compiledSegments;
+        // Same overlay replacement semantics as the server commit: replacing the base timeline clears
+        // overlay clips and detached overlay track/layer state. The snapshot above restores it on failure.
+        state.overlaySegments = [];
+        state.overlayTrack = normalizeOverlayTrackState();
+        state.overlayLayerTrack = normalizeOverlayLayerTrack({ enabled: false });
+        state.overlayLayers = [];
+        state.timingFrozen = true;
+        state.srtMode = true;
+        state.showTimelineLyricNotes = true;
+        state.activeTrack = "base";
+        state.activeId = state.segments[0]?.id || state.activeId;
+        state.duration = Math.max(
+          Number(state.duration || 0),
+          ...state.segments.map((segment) => Number(segment.end || 0)),
+        );
+        syncOverlayTrackControls();
+        syncLyricNoteControls();
+        syncInspector();
+        render();
+        return { sceneCount: expectedSceneCount };
+      },
+      restoreState: restoreSnapshot,
+      saveSession: async () => {
+        const saved = await saveSession({ quiet: true, throwOnError: true, deferDerived: true });
+        const revision = Number(saved?.session?.builder_save_revision ?? getBuilderSessionSaveRevision());
+        if (Number.isInteger(revision) && revision > 0) savedRevision = revision;
+        return saved;
+      },
+      commitSrt: async () => postJson(`${plannerBase}/apply_commit`, scenePlannerApplyCommitPayload({
+        projectFolder,
+        planId,
+        planHash: String(applied.plan_hash || plan?.hashes?.plan_hash || ""),
+        applyToken,
+        expectedSaveRevision: savedRevision,
+        guidance: String(guidance || ""),
+        useBeats: Boolean(useBeats),
+      }), 120000),
+      rollbackSession: async () => {
+        try {
+          await saveSession({ quiet: true, throwOnError: true, deferDerived: true });
+          return "";
+        } catch (error) {
+          return String(error?.message || error);
+        }
+      },
+      onCommitted: (committed) => {
+        state.srtPath = committed?.srt_path || state.srtPath;
+        setWidgetValue(node, "srt_path", state.srtPath);
+      },
+      // No runDerived/invalidateLatents: compiled scenes carry no prompts and no rendered media, and
+      // rewriting derived prompt files here would erase the previous project's prompts.
+    });
+  };
+
   const openTimingStemsModal = () => openTimingStemsPanel({
     projectFolder: () => activeProjectFolderForSave?.() || projectInput.value || state.projectFolder || "",
+    settings: state.timingStemSettings,
+    onSettingsChange: (settings) => persistTimingStemSettings(settings),
     getReferenceLyrics: () => String(state.lyricMapper?.source_text || ""),
     getSegments: () => state.segments,
     getOverlaySegments: () => state.overlaySegments,
     getDuration: () => Number(state.audioDuration || state.duration || 0),
     getAudioPath: () => String(state.audioPath || audioInput.value || ""),
     onStateChange: (manifest) => { state.timingStems = manifest; },
+    saveSession: (...args) => saveSession(...args),
     applyTiming: async (result) => {
       const applied = buildAppliedState(result, {
         normalizeSegments: normalizeImportedSrtSegments,
@@ -2304,11 +2589,13 @@ export function openBuilder(node, options = {}) {
   });
 
   const { openLyricMappingWorkflowModal } = createLyricMapping({
-    activeSegment, allEditableSegments, applyIngredientsReferenceMappings, applyLyricMapperToSegments,
-    audioInput, autoSaveSessionQuiet, createScenesFromTimestampedLyrics, currentVideoMode,
+    activeProjectFolderForSave, activeSegment, allEditableSegments, applyIngredientsReferenceMappings,
+    applyLyricMapperToSegments, applyScenePlan, audioInput, autoSaveSessionQuiet,
+    createScenesFromTimestampedLyrics, currentVideoMode, getBuilderSaveRevision: getBuilderSessionSaveRevision,
     openLyricReviewModal, projectSrtFileInput, pushHistory, referenceBuilderSubjectChoices, render,
     saveSession, sceneDisplayName, state, syncIngredientsSceneMapFromSubjectMappings, syncInspector,
     syncLyricMapperFromSegments, syncLyricNoteControls, timelineDuration, transcribeLyricsForTimeline,
+    waitForSaveIdle: whenBuilderSessionSavesIdle,
   });
 
   const {
@@ -2625,6 +2912,7 @@ export function openBuilder(node, options = {}) {
     flfChainingEnabled, flfRenderChainStartSource, gemmaThenCreateVideoButtons, generateI2VPromptForSegment,
     i2vAutoChainEnabled, i2vImagesFolder, i2vPrompt, i2vVideoSettingsForSegment, i2vVideoSettingsPayload,
     idLoraSceneContext, loadDirtyLatentBadges, ltx25RtvSceneOrdinal, miniMaxH3ContinuityModeForSegment,
+    miniMaxH3Int8MoEProblems, miniMaxH3Ref2VaMoEProblems,
     miniMaxH3ModeForSegment, miniMaxH3PromptVisionImages, miniMaxH3SceneImageIsPromptInspiration,
     miniMaxH3SettingsForSegment, miniMaxOrderedImageReferenceItemsForSegment, miniMaxPrompt,
     miniMaxPromptReferenceMismatch, miniMaxReferenceKeysForSegment, miniMaxRefmodItemsForSegment, miniMaxRenderReferenceImagePaths,
@@ -3032,6 +3320,7 @@ export function openBuilder(node, options = {}) {
   }
 
   miniMaxAutoTimeAllScenesButton.onclick = () => autoTimeAllMiniMaxSingerScenes();
+  miniMaxRefreshApprovedTimingsButton.onclick = () => refreshApprovedTimingsForAllScenes();
 
   async function autoSaveSessionQuiet(reason = "", { force = false } = {}) {
     if (!state.autoSaveEnabled && !force) return false;
@@ -3388,7 +3677,7 @@ export function openBuilder(node, options = {}) {
     miniMaxTwoPassChunking, miniMaxTwoPassChunkMinSeconds, miniMaxTwoPassLowVramH3,
     miniMaxTwoPassTeCacheDepth, miniMaxTwoPassTeDevice, miniMaxTwoPassTeEnd, miniMaxTwoPassTeMcs,
     miniMaxTwoPassTeProcessingControl, miniMaxTwoPassTeStart, miniMaxTwoPassUseFastVaeDecode,
-    miniMaxUseCurrentSceneVideoButton, miniMaxUseLoras, miniMaxVideoReferenceRows,
+    miniMaxInt8MoeCheckbox, miniMaxRef2vaMoeCheckbox, miniMaxUseCurrentSceneVideoButton, miniMaxUseLoras, miniMaxVideoReferenceRows,
     miniMaxVideoVaePicker, miniMaxWarmupFrames, pushHistory, renderMiniMaxSpeakerAssignmentPanel,
     requireActiveSegment, saveMiniMaxH3SettingsFromPanel, saveMiniMaxSceneInputsFromPanel, segmentImageSource,
     segmentTrack, selectedPerformerSubjectsForSegment, setMiniMaxH3ModeForSegment,

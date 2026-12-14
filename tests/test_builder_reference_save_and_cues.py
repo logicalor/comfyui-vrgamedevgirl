@@ -115,7 +115,7 @@ class BuilderReferenceSaveAndCueTests(unittest.TestCase):
 
     def test_complete_manual_timing_returns_before_transcription(self):
         source = function_source(UI_SOURCE, "ensureAutoTimedSingerCuesBeforePrompt")
-        self.assertLess(source.index("if (existingTimingComplete) return true;"), source.index("autoTimeMiniMaxSingerCuesForSegment(segment)"))
+        self.assertLess(source.index("if (existingTimingComplete) return true;"), source.index("autoTimeMiniMaxSingerCuesForSegment(segment"))
 
     def test_vocal_cue_cleanup_preserves_llm_shot_prose(self):
         start = UI_SOURCE.index("function enforceMiniMaxH3CueOnShotDescription")

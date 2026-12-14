@@ -8,18 +8,16 @@ import shutil
 import time
 import tempfile
 import zipfile
-import threading
 import folder_paths
 from ..core.atomic_write import atomic_write_json, atomic_write_text
 from ..minimax.latent_manager import SceneLatentManager
+from ..post_process.taomate_timeline import is_project_candidate
 
+from .save_lock import BUILDER_SAVE_LOCK as _BUILDER_SAVE_LOCK
 from .paths import _context_folder, _copy_file_if_exists, _default_project_folder, _images_folder, _global_llm_keys_path, _global_llm_runner_path, _is_internal_approved_image_path, _model_defaults_path, _newest_file, _prompts_folder, _render_logs_folder, _resolve_existing_file, _safe_project_name, _scene_notes_path, _scene_preview_folder, _session_path, _unique_folder_path, _vrgdg_textfile_path
 from .audio import _convert_audio_to_wav, _segments_to_srt, _srt_path
 from .media import _scene_image_path
 from .project_copy import _apply_branch_keep_to_session, _assign_overlay_scene_numbers, _copy_project_tree, _copy_session_assets_to_project, _normalize_branch_keep, _overlay_scene_number, _project_rebased_path, _prune_unkept_project_folders, _rebase_project_owned_paths, _relocate_external_minimax_stage_media, _resolve_project_asset_path, _snapshot_project_assets
-
-
-_BUILDER_SAVE_LOCK = threading.RLock()
 
 
 def _default_context_paths():
@@ -307,7 +305,7 @@ def _save_builder_project_as(payload):
     }
     session["revision"] = 1
     atomic_write_json(_session_path(target), session)
-    atomic_write_text(_srt_path(target), _segments_to_srt(segments))
+    atomic_write_text(_srt_path(target), _segments_to_srt(segments, respect_scene_plan=True))
     scene_notes_path = _write_scene_notes_json(target, segments)
     if keep.get("mappings"):
         _save_reference_descriptions(target, session)
@@ -903,7 +901,7 @@ def _rehydrate_builder_session(project_folder, session):
         if segment["image_history"] and not isinstance(segment.get("image_history_index"), int):
             segment["image_history_index"] = len(segment["image_history"]) - 1
         video_path = os.path.join(project_folder, "rendered_scene_videos", f"video_{index:04d}-audio.mp4")
-        if os.path.isfile(video_path):
+        if os.path.isfile(video_path) and not is_project_candidate(project_folder, segment.get("video_path")):
             segment["video_path"] = os.path.abspath(video_path)
             segment["video_folder"] = os.path.dirname(os.path.abspath(video_path))
             segment["video_status"] = "done"
@@ -937,7 +935,7 @@ def _rehydrate_builder_session(project_folder, session):
             if preview_path not in segment["image_history"]:
                 segment["image_history"].append(preview_path)
         video_path = os.path.join(project_folder, "rendered_scene_videos", f"video_{scene_number:04d}-audio.mp4")
-        if os.path.isfile(video_path):
+        if os.path.isfile(video_path) and not is_project_candidate(project_folder, segment.get("video_path")):
             segment["video_path"] = os.path.abspath(video_path)
             segment["video_folder"] = os.path.dirname(os.path.abspath(video_path))
             segment["video_status"] = "done"
@@ -1340,7 +1338,10 @@ def _save_builder_session_unlocked(payload):
             "session": session,
         }
 
-    new_revision = server_revision + 1
+    # Agent-side persistence may deliberately advance revision beyond both counters to
+    # prevent an open window from clobbering an external edit. Do not lower that
+    # revision back to the previous server revision + 1.
+    new_revision = max(server_revision + 1, int(session.get("revision") or 0))
     session["revision"] = new_revision
     # Autosave requests can race a reference-builder panel update. If the
     # incoming snapshot has a null catalog, retain the last known catalog
@@ -1375,7 +1376,7 @@ def _save_builder_session_unlocked(payload):
     lyric_mapper = session.get("lyric_mapper") if isinstance(session.get("lyric_mapper"), dict) else {}
     full_lyrics_path = _save_canonical_full_lyrics(project_folder, lyric_mapper.get("source_text"))
 
-    srt_text = _segments_to_srt(segments)
+    srt_text = _segments_to_srt(segments, respect_scene_plan=True)
     _backup_session_file(project_folder)
     atomic_write_text(_srt_path(project_folder), srt_text)
     context_paths = _save_project_context_files(project_folder, session)

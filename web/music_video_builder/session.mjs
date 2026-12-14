@@ -65,6 +65,7 @@ import {
 } from "./reference_data.mjs";
 import { normalizeRenderLogs, renderLogDuration } from "./render_log.mjs";
 import { newSegment } from "./segments.mjs";
+import { normalizeTimingStemSettings, timingStemSettingsFromSession } from "./timing_stems.mjs";
 import {
   mediaPathKey,
   normalizeSegmentVideoHistory,
@@ -793,6 +794,9 @@ export function createSession({
       timing_frozen: state.timingFrozen,
       srt_mode: state.srtMode,
       timing_stems: state.timingStems || null,
+      // The Timing Stems panel's own options, saved beside (not inside) the stem/approval snapshot so
+      // they survive a panel close and a full ComfyUI reload.
+      timing_stem_settings: normalizeTimingStemSettings(state.timingStemSettings),
       prompt_json_path: state.promptJsonPath,
       i2v_motion_json_path: state.i2vMotionJsonPath,
       image_trigger_phrase: state.imageTriggerPhrase,
@@ -1100,6 +1104,7 @@ export function createSession({
         state.timingFrozen = Boolean(data.session.timing_frozen);
         state.srtMode = Boolean(data.session.srt_mode);
         state.timingStems = data.session.timing_stems && typeof data.session.timing_stems === "object" ? data.session.timing_stems : null;
+        state.timingStemSettings = timingStemSettingsFromSession(data.session);
         state.promptJsonPath = data.session.prompt_json_path || state.promptJsonPath;
         state.i2vMotionJsonPath = data.session.i2v_motion_json_path || state.i2vMotionJsonPath;
         if (Object.prototype.hasOwnProperty.call(data.session, "image_trigger_phrase")) state.imageTriggerPhrase = data.session.image_trigger_phrase || "";
@@ -1303,6 +1308,13 @@ export function createSession({
       const videoPath = videos[sceneKey] || "";
       segment.video_backup_paths = Array.isArray(videoBackups[sceneKey]) ? videoBackups[sceneKey] : [];
       segment.video_backup_thumbnail_paths = Array.isArray(videoBackupThumbnails[sceneKey]) ? videoBackupThumbnails[sceneKey] : [];
+      // A reviewed TaoMate candidate is a project-owned active take, not a
+      // missing canonical render to replace during the automatic recovery scan.
+      const candidateRoots = ["taomate_candidates", "motion_recovery_candidates"].map((name) => `${mediaPathKey(projectFolder)}/${name}/`);
+      if (candidateRoots.some((root) => mediaPathKey(segment.video_path).startsWith(root))) {
+        normalizeSegmentVideoHistory(segment);
+        return;
+      }
       segment.video_thumbnail_path = videoThumbnails[sceneKey] || segment.video_thumbnail_path || "";
       if (!videoPath) return;
       const currentPath = String(segment.video_path || "").trim();
@@ -1394,6 +1406,8 @@ export function createSession({
       state.timingFrozen = Boolean(session.timing_frozen);
       state.srtMode = Boolean(session.srt_mode);
       state.timingStems = session.timing_stems && typeof session.timing_stems === "object" ? session.timing_stems : null;
+      // A session saved before this object existed opens on the panel defaults.
+      state.timingStemSettings = timingStemSettingsFromSession(session);
       state.promptJsonPath = session.prompt_json_path || "";
       state.i2vMotionJsonPath = session.i2v_motion_json_path || "";
       state.imageTriggerPhrase = session.image_trigger_phrase || "";
