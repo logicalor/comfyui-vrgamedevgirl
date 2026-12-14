@@ -2,6 +2,7 @@
 
 import importlib
 import importlib.util
+import json
 import os
 import sys
 import tempfile
@@ -9,6 +10,7 @@ import types
 import unittest
 import wave
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -153,6 +155,30 @@ class TimestampedGraphOptionTests(unittest.TestCase):
         inputs = self.extractor_inputs({"adjust_gaps": True, "duration_threshold": 5.0, "one_section": "yes"})
         self.assertEqual(inputs["duration_threshold"], 1.0)
         self.assertIs(inputs["one_section"], True)
+
+
+class ExternalTimingMergeTests(unittest.TestCase):
+    def test_external_words_bypass_stable_ts_and_report_skipped_adjustment(self):
+        import torch
+
+        package_name = "vrgdg_gap_pkg.general"
+        if package_name not in sys.modules:
+            package = types.ModuleType(package_name)
+            package.__path__ = [str(ROOT / "general")]
+            sys.modules[package_name] = package
+        lyrics = importlib.import_module(f"{package_name}.lyrics")
+        words = [{"text": "hello", "start": 0.2, "end": 0.6}]
+        audio = {"waveform": torch.zeros((1, 1, 16000)), "sample_rate": 16000}
+        with patch.object(lyrics, "_save_waveform_as_pcm16_wav"):
+            (raw,) = lyrics.VRGDG_TimestampedLyricsExtractor().extract_timestamped_lyrics(
+                audio, timed_words_json=json.dumps(words), adjust_gaps=True,
+                include_instrumental_gaps=False,
+            )
+        payload = json.loads(raw)
+        self.assertEqual(payload["mode"], "timed_words")
+        self.assertEqual(payload["segments"][0]["words"], words)
+        self.assertFalse(payload["gap_adjustment"]["applied"])
+        self.assertIn("externally timed words", payload["gap_adjustment"]["warning"])
 
 
 if __name__ == "__main__":
