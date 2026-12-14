@@ -1,5 +1,8 @@
 {
   "pipeline": "standard",
+  "experimental_profile": "",
+  "int8_moe_backup": {},
+  "ref2va_moe_backup": {},
   "use_dmad": false,
   "dmad_backup": {},
   "video_mode": "text_to_video",

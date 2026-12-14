@@ -1111,6 +1111,35 @@ def _normalize_flf_vision_observation(text):
     return normalized, missing
 
 
+def _builder_t2v_cue_map_notes(user_notes, lyric_cue_map, *, omit_lyrics=False):
+    """Append the authoritative singer cue text; extra provenance fields are ignored."""
+    if not isinstance(lyric_cue_map, list) or not lyric_cue_map:
+        return user_notes
+    # Keep the assignment in the actual LLM text context as well as in the request metadata. This makes
+    # the singer/shot handoff auditable and prevents generic scene context from replacing explicit rows.
+    cue_lines = []
+    for index, cue in enumerate(lyric_cue_map, start=1):
+        if not isinstance(cue, dict):
+            continue
+        cue_type = "instrumental" if str(cue.get("type") or "").strip().lower() == "instrumental" else "vocal"
+        singer = str(cue.get("singer_name") or cue.get("speaker_name") or "the assigned singer").strip()
+        text = str(cue.get("text") or "").strip()
+        start = cue.get("start")
+        end = cue.get("end")
+        timing = ""
+        if start is not None and end is not None:
+            timing = f" [{start}s-{end}s]"
+        if cue_type == "instrumental":
+            cue_lines.append(f"Cue {index}{timing}: INSTRUMENTAL — no subject sings, speaks, or lip-syncs.")
+        elif omit_lyrics:
+            cue_lines.append(f"Cue {index}{timing}: {singer} sings with passion in sync with <Audio 1> only during this vocal interval; omit lyric words.")
+        else:
+            cue_lines.append(f"Cue {index}{timing}: {singer} is the only singer for the exact words: {text!r}.")
+    if not cue_lines:
+        return user_notes
+    return "\n\n".join(filter(None, [user_notes, "AUTHORITATIVE SINGER CUE MAP — follow exactly:\n" + "\n".join(cue_lines)]))
+
+
 def _generate_builder_t2v_prompt(payload):
     from .cache import _clear_vrgdg_llm_caches
 
@@ -1124,31 +1153,7 @@ def _generate_builder_t2v_prompt(payload):
     omit_lyrics = lyric_free_enabled(payload.get("omit_lyrics_from_video_prompts", False),
                                     str(payload.get("performance_mode") or "singing"),
                                     str(payload.get("audio_mode") or "input_audio"))
-    lyric_cue_map = payload.get("lyric_cue_map")
-    if isinstance(lyric_cue_map, list) and lyric_cue_map:
-        # Keep the assignment in the actual LLM text context as well as in
-        # the request metadata. This makes the singer/shot handoff auditable
-        # and prevents generic scene context from replacing explicit cue rows.
-        cue_lines = []
-        for index, cue in enumerate(lyric_cue_map, start=1):
-            if not isinstance(cue, dict):
-                continue
-            cue_type = "instrumental" if str(cue.get("type") or "").strip().lower() == "instrumental" else "vocal"
-            singer = str(cue.get("singer_name") or cue.get("speaker_name") or "the assigned singer").strip()
-            text = str(cue.get("text") or "").strip()
-            start = cue.get("start")
-            end = cue.get("end")
-            timing = ""
-            if start is not None and end is not None:
-                timing = f" [{start}s-{end}s]"
-            if cue_type == "instrumental":
-                cue_lines.append(f"Cue {index}{timing}: INSTRUMENTAL — no subject sings, speaks, or lip-syncs.")
-            elif omit_lyrics:
-                cue_lines.append(f"Cue {index}{timing}: {singer} sings with passion in sync with <Audio 1> only during this vocal interval; omit lyric words.")
-            else:
-                cue_lines.append(f"Cue {index}{timing}: {singer} is the only singer for the exact words: {text!r}.")
-        if cue_lines:
-            user_notes = "\n\n".join(filter(None, [user_notes, "AUTHORITATIVE SINGER CUE MAP — follow exactly:\n" + "\n".join(cue_lines)]))
+    user_notes = _builder_t2v_cue_map_notes(user_notes, payload.get("lyric_cue_map"), omit_lyrics=omit_lyrics)
     subject_context = str(payload.get("subject_context", "") or "").strip()
     location_context = str(payload.get("location_context", "") or "").strip()
     no_character_present = bool(payload.get("no_character_present") or payload.get("no_subject") or payload.get("no_visible_subject"))

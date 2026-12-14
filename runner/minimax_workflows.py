@@ -17,8 +17,15 @@ from .api_graph import _api_node_id_by_class, _compat_node_inputs, _fall_back_fr
 from .minimax_inputs import _MINIMAX_H3_ASPECT_RATIOS, _minimax_h3_2pass_api_template_path, _minimax_h3_3pass_api_template_path, _minimax_h3_api_template_path, _minimax_h3_built_in_audio_api_template_path, _minimax_h3_image_paths, _minimax_h3_output_location, _minimax_h3_video_references, _patch_minimax_h3_image_to_video_node, _probe_media_duration_seconds, _trim_minimax_h3_audio_context
 from .minimax_patches import _validate_minimax_h3_dmad_lora, _minimax_h3_cooldown_frames, _minimax_h3_effective_warmup_frames, _minimax_h3_is_latent_mode, _minimax_h3_latent_continuation_mode, _patch_minimax_h3_advanced_settings, _patch_minimax_h3_fast_decode, _patch_minimax_h3_latent_continuation, _patch_minimax_h3_loras, _patch_minimax_h3_memory_efficient_sage_attention, _patch_minimax_h3_optional_model_paths, _patch_minimax_h3_save_latent, _patch_minimax_h3_sigma_shift, _patch_minimax_h3_te_speed, _patch_minimax_h3_turbo, _require_minimax_h3_memory_efficient_sage_attention
 
-
 def _build_minimax_h3_api_prompt(payload):
+    # The opt-in INT8 MoE profile only renders through its own isolated graph; this
+    # is the production w6a8 builder, so it refuses rather than silently ignoring it.
+    if str(payload.get("experimental_profile") or "").strip():
+        raise ValueError(
+            "The opt-in INT8 MoE experimental profile cannot run through the standard MiniMax H3 graph "
+            "builders. Turn the experimental profile off in the Video Builder, or render the scene from the "
+            "Builder, which uses the isolated experiment server."
+        )
     _validate_minimax_h3_dmad_lora(payload)
     if _bool_payload(payload, "use_memory_efficient_sage_attention", False):
         _require_minimax_h3_memory_efficient_sage_attention()
@@ -352,6 +359,14 @@ def _build_minimax_h3_2pass_api_prompt(payload):
     This intentionally has its own adapter instead of reusing the one-pass
     node IDs or mutating the existing MiniMax template path.
     """
+    # The opt-in INT8 MoE profile only renders through its own isolated graph; this
+    # is the production w6a8 builder, so it refuses rather than silently ignoring it.
+    if str(payload.get("experimental_profile") or "").strip():
+        raise ValueError(
+            "The opt-in INT8 MoE experimental profile cannot run through the standard MiniMax H3 graph "
+            "builders. Turn the experimental profile off in the Video Builder, or render the scene from the "
+            "Builder, which uses the isolated experiment server."
+        )
     _validate_minimax_h3_dmad_lora(payload)
     video_mode = (
         str(payload.get("video_mode") or payload.get("mode") or "reference_to_video")
@@ -732,6 +747,14 @@ def _build_minimax_h3_advanced_2pass_api_prompt(payload):
     learned-upscale/refinement tail with Comfyui-MMH3-UltimateUpscale and gives
     each pass an independent ResolutionSelector.
     """
+    # The opt-in INT8 MoE profile only renders through its own isolated graph; this
+    # is the production w6a8 builder, so it refuses rather than silently ignoring it.
+    if str(payload.get("experimental_profile") or "").strip():
+        raise ValueError(
+            "The opt-in INT8 MoE experimental profile cannot run through the standard MiniMax H3 graph "
+            "builders. Turn the experimental profile off in the Video Builder, or render the scene from the "
+            "Builder, which uses the isolated experiment server."
+        )
     if str(payload.get("video_mode") or payload.get("mode") or "").strip().lower() == "image_to_video":
         raise ValueError("Image to Video supports Single and 2 Pass only; 2 Pass Advanced is not supported.")
     if str(payload.get("pipeline") or "").strip().lower() == "refmod":
@@ -969,6 +992,14 @@ def _save_minimax_h3_advanced_2pass_debug_workflow(result, payload):
 
 def _build_minimax_h3_3pass_api_prompt(payload):
     """Build the experimental external-audio MiniMax H3 three-pass prompt."""
+    # The opt-in INT8 MoE profile only renders through its own isolated graph; this
+    # is the production w6a8 builder, so it refuses rather than silently ignoring it.
+    if str(payload.get("experimental_profile") or "").strip():
+        raise ValueError(
+            "The opt-in INT8 MoE experimental profile cannot run through the standard MiniMax H3 graph "
+            "builders. Turn the experimental profile off in the Video Builder, or render the scene from the "
+            "Builder, which uses the isolated experiment server."
+        )
     if str(payload.get("pipeline") or "").strip().lower() == "refmod":
         raise ValueError("The RefMod pipeline supports Single and 2 Pass only. Choose one of those passes.")
     workflow_path, prompt = _load_api_template(_minimax_h3_3pass_api_template_path())

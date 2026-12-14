@@ -72,6 +72,8 @@ export function createMiniMaxPanel({
   miniMaxTwoPassResizeMethod, miniMaxTwoPassSettings, miniMaxTwoPassTeCacheDepth, miniMaxTwoPassTeDevice,
   miniMaxTwoPassTeEnd, miniMaxTwoPassTeMcs, miniMaxTwoPassTeProcessingControl, miniMaxTwoPassTeStart,
   miniMaxTwoPassUseFastVaeDecode, miniMaxUseLoras, miniMaxVideoReferenceRows,
+  miniMaxInt8MoeCheckbox, miniMaxInt8MoeNote,
+  miniMaxRef2vaMoeCheckbox, miniMaxRef2vaMoeNote,
   miniMaxVideoReferencesButton, miniMaxVideoVaePicker, miniMaxWarmupFrames, normalizeLyricCueMapForSegment,
   playSceneAudioFrom, playSingerCueRange, prepareSceneAudioClipForTimestamping,
   previousAutoChainSourceSegment, projectInput, pushHistory, render, saveMiniMaxPromptButton,
@@ -341,6 +343,12 @@ export function createMiniMaxPanel({
       video_mode: currentSettings.video_mode,
       render_pass: currentSettings.render_pass,
       audio_mode: miniMaxAudioMode.value,
+      // Opt-in experimental profile. Project-wide; a locked scene follows it.
+      // The literals are MINIMAX_H3_INT8_MOE_PROFILE / MINIMAX_H3_REF2VA_MOE_PROFILE
+      // in minimax_h3.mjs. The two experiments are mutually exclusive.
+      experimental_profile: miniMaxRef2vaMoeCheckbox.input.checked
+        ? "ref2va_moe"
+        : miniMaxInt8MoeCheckbox.input.checked ? "int8_moe" : "",
       continuity_mode: miniMaxContinuityMode.value,
       continuity_prompt_from_last_frame: miniMaxContinuityPromptFromLastFrame.input.checked,
       i2v_transition_style: miniMaxKeyframes.transitionStyle.value,
@@ -476,6 +484,11 @@ export function createMiniMaxPanel({
       ...sceneSettings,
       // The pipeline belongs to the whole project, so a scene with its own settings follows it.
       pipeline: globalSettings.pipeline,
+      // The experimental profile is project-wide too; a locked scene that does not
+      // match it is refused at render time rather than silently switched.
+      experimental_profile: globalSettings.experimental_profile || "",
+      int8_moe_backup: globalSettings.int8_moe_backup || {},
+      ref2va_moe_backup: globalSettings.ref2va_moe_backup || {},
       // DMAD and the sigma shift are the scene's own. A scene locked before they existed starts with them off,
       // not with the project's values over its own sampler settings.
       use_dmad: sceneSettings.use_dmad ?? false,
@@ -605,6 +618,12 @@ export function createMiniMaxPanel({
     miniMaxVideoVaePicker.input.value = settings.video_vae_name;
     miniMaxAudioVaePicker.input.value = settings.audio_vae_name;
     miniMaxAudioMode.value = settings.audio_mode;
+    const int8MoeProfile = settings.experimental_profile === "int8_moe";
+    const ref2vaMoeProfile = settings.experimental_profile === "ref2va_moe";
+    miniMaxInt8MoeCheckbox.input.checked = int8MoeProfile;
+    miniMaxInt8MoeNote.style.display = int8MoeProfile ? "" : "none";
+    miniMaxRef2vaMoeCheckbox.input.checked = ref2vaMoeProfile;
+    miniMaxRef2vaMoeNote.style.display = ref2vaMoeProfile ? "" : "none";
     miniMaxContinuityMode.value = settings.continuity_mode;
     miniMaxContinuityPromptFromLastFrame.input.checked = Boolean(settings.continuity_prompt_from_last_frame);
     miniMaxLocationTransitionPreset.value = settings.location_transition_preset;

@@ -28,6 +28,8 @@ _DEFAULTS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "h3_se
 
 SETTINGS_ENUMS: Dict[str, Tuple[str, ...]] = {
     "pipeline": ("standard", "refmod"),
+    # Opt-in experimental INT8 MoE profiles (isolated server only). "" is off.
+    "experimental_profile": ("", "int8_moe", "ref2va_moe"),
     "video_mode": ("text_to_video", "image_to_video", "image_reference_to_video", "reference_to_video", "video_to_video"),
     "render_pass": ("single", "two_pass", "three_pass"),
     "audio_mode": ("input_audio", "built_in_audio"),
@@ -587,6 +589,9 @@ def build_minimax_render_payload(settings: Dict[str, Any], overrides: Optional[D
     payload: Dict[str, Any] = {
         "audio_mode": s["audio_mode"],
         "pipeline": s["pipeline"],
+        # Only the Video Builder renders this profile (isolated experiment
+        # server). The standard builders refuse it rather than drop it silently.
+        "experimental_profile": s.get("experimental_profile") or "",
         "video_mode": s["video_mode"],
         "continuity_mode": continuity,
         "latent_context_frames": s["latent_context_frames"],

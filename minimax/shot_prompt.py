@@ -259,6 +259,103 @@ def timed_cue_rows(segment: Dict[str, Any]) -> List[Dict[str, Any]]:
     return rows
 
 
+def _approved_compare_text(value: Any) -> str:
+    text = re.sub(r"\s+", " ", str(value or "")).strip().lower()
+    return re.sub(r"[\W_]+", " ", text, flags=re.UNICODE).strip()
+
+
+def approved_timestamped_payload(snapshot: Dict[str, Any], segment: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Mirror ``approvedTimingPayloadForSegment`` without changing any approved time.
+
+    The planner snapshot uses absolute microseconds; the returned transcription-shaped payload uses
+    scene-relative seconds only in memory. ``None`` means the approved source does not describe this
+    exact scene text or lacks the words required for exact shot timing.
+    """
+    try:
+        scene_start_us = int(round(max(0.0, float(segment.get("start") or 0.0)) * 1_000_000))
+        scene_end_us = int(round(float(segment.get("end") or 0.0) * 1_000_000))
+    except (TypeError, ValueError):
+        return None
+    if scene_end_us <= scene_start_us:
+        return None
+    cues = snapshot.get("cues") if isinstance(snapshot.get("cues"), list) else []
+    cue_by_id = {str(cue.get("source_cue_id") or ""): cue for cue in cues if isinstance(cue, dict)}
+    word_by_id = {}
+    for cue in cues:
+        for word in cue.get("words") or []:
+            word_by_id[str(word.get("source_word_id") or "")] = word
+
+    plan = segment.get("scene_plan") if isinstance(segment.get("scene_plan"), dict) else {}
+    fragments = plan.get("source_fragments") if isinstance(plan.get("source_fragments"), list) else []
+    rows = []
+    if fragments:
+        for fragment in fragments:
+            cue_id = str(fragment.get("source_cue_id") or "")
+            cue = cue_by_id.get(cue_id)
+            if cue is None:
+                raise ShotPromptError(
+                    f"Approved cue {cue_id or '(missing)'} is no longer present. Review the scene plan before auto-timing.",
+                    "APPROVED_SOURCE_MISMATCH",
+                )
+            ids = [str(value) for value in fragment.get("source_word_ids") or []]
+            words = [word_by_id.get(word_id) for word_id in ids]
+            if any(word is None for word in words):
+                raise ShotPromptError(
+                    f"Approved words for {cue_id} no longer match the scene plan. Review the scene plan before auto-timing.",
+                    "APPROVED_SOURCE_MISMATCH",
+                )
+            rows.append({
+                "text": str(fragment.get("text") or cue.get("text") or ""),
+                "start_us": int(fragment.get("start_us")),
+                "end_us": int(fragment.get("end_us")),
+                "words": words,
+            })
+    else:
+        rows = [
+            cue for cue in cues
+            if int(cue.get("start_us")) < scene_end_us and int(cue.get("end_us")) > scene_start_us
+        ]
+    if not rows:
+        return None
+    expected = _approved_compare_text(segment.get("lyric_text"))
+    approved = _approved_compare_text(" ".join(str(row.get("text") or "") for row in rows))
+    if not expected or expected != approved:
+        return None
+    if any(not row.get("words") for row in rows):
+        return None
+    for row in rows:
+        if int(row["start_us"]) < scene_start_us or int(row["end_us"]) > scene_end_us:
+            raise ShotPromptError(
+                "An approved lyric cue crosses this scene boundary. Review the scene boundary instead of clipping the approved cue.",
+                "APPROVED_SCENE_BOUNDARY",
+            )
+        for word in row["words"]:
+            if int(word["start_us"]) < scene_start_us or int(word["end_us"]) > scene_end_us:
+                raise ShotPromptError(
+                    f"The approved word {str(word.get('text') or '')!r} crosses this scene boundary. "
+                    "Review the scene boundary instead of clipping the word.",
+                    "APPROVED_SCENE_WORD_BOUNDARY",
+                )
+
+    def relative(value: Any) -> float:
+        return round((int(value) - scene_start_us) / 1_000_000, 6)
+
+    return {
+        "duration": (scene_end_us - scene_start_us) / 1_000_000,
+        "segments": [{
+            "type": "vocal",
+            "text": str(row.get("text") or ""),
+            "start": relative(row["start_us"]),
+            "end": relative(row["end_us"]),
+            "words": [{
+                "text": str(word.get("text") or ""),
+                "start": relative(word["start_us"]),
+                "end": relative(word["end_us"]),
+            } for word in row["words"]],
+        } for row in rows],
+    }
+
+
 def shot_aligned_singer_cues(payload: Dict[str, Any], cut_plan: Dict[str, Any], performer: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Mirror buildShotAlignedSingerCueMap: assign timestamped words to shots, snapping cuts out of words."""
     duration = float(cut_plan["exact_duration_seconds"])
@@ -286,26 +383,44 @@ def shot_aligned_singer_cues(payload: Dict[str, Any], cut_plan: Dict[str, Any], 
         previous = placed[-1] if placed else 0.0
         following = cuts[index + 1] if index + 1 < len(cuts) else duration
         if splits_word(cut):
-            options = [time for time in gaps if abs(time - cut) <= 1.0 and time - previous >= 1.0
-                       and following - time >= 1.0 and not splits_word(time)]
+            def viable(time: float) -> bool:
+                return (abs(time - cut) <= 1.0 and time - previous >= 1.0
+                        and following - time >= 1.0 and not splits_word(time))
+
+            options = [time for time in gaps if viable(time)]
+            # Preserve midpoint behavior when possible. Short inter-word gaps can make every midpoint
+            # unsafe, so only then try actual word edges rather than accepting a cut inside a word.
+            if not options:
+                options = [time for word in words for time in (word["start"] - 0.08, word["end"]) if viable(time)]
             if options:
                 cut = min(options, key=lambda time: abs(time - cut))
         if cut > previous + 0.001:
             placed.append(round(cut, 3))
+    crossing = next((cut for cut in placed if any(word["start"] < cut < word["end"] for word in words)), None)
+    if crossing is not None:
+        raise ValueError(
+            f"A shot boundary at {crossing:.3f}s cuts through a sung word and no legal nearby gap exists. "
+            "Change the cut frequency or shot boundaries before auto-timing."
+        )
     boundaries = [0.0, *placed, duration]
     cues = []
     for index, (start, end) in enumerate(zip(boundaries, boundaries[1:])):
         selected = [word for word in words if start <= (word["start"] + word["end"]) / 2
                     and ((word["start"] + word["end"]) / 2 <= end if index == len(boundaries) - 2
                          else (word["start"] + word["end"]) / 2 < end)]
+        if selected and (selected[0]["start"] < start or selected[-1]["end"] > end):
+            raise ValueError(
+                f"A sung word crosses the {start:.3f}s-{end:.3f}s shot boundary. "
+                "Change the shot boundaries instead of clipping the word."
+            )
         cues.append({
             "type": "vocal" if selected else "instrumental",
             "text": " ".join(word["text"] for word in selected), "action_note": "",
             "singer_id": str(performer.get("id") or "") if selected else "",
             "singer_name": str(performer.get("name") or "") if selected else "",
             "start": start, "end": end,
-            "vocal_start": max(start, selected[0]["start"]) if selected else None,
-            "vocal_end": min(end, selected[-1]["end"]) if selected else None,
+            "vocal_start": selected[0]["start"] if selected else None,
+            "vocal_end": selected[-1]["end"] if selected else None,
         })
     return cues
 

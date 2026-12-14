@@ -1,8 +1,45 @@
 # MiniMax prompt options and reference scenes
 
-Multi-shot singing scenes using supplied audio automatically run Stable-ts word timing before prompt generation. The scene's effective cut plan determines whether it has multiple shots, including per-scene cut-frequency overrides. Complete existing cue timings are preserved. Missing lyrics, instrumental scenes, visual-only scenes and built-in audio do not trigger singing transcription. A scene with lyrics needs a mapped singer and usable project/custom audio; a timing failure stops its prompt. The checkbox **Also auto-time lyric cues for single-shot scenes** retains the optional timing behavior for single shots.
+Multi-shot singing scenes using supplied audio obtain word timing before prompt generation. The scene's effective cut plan determines whether it has multiple shots, including per-scene cut-frequency overrides. Complete existing cue timings are preserved. Missing lyrics, instrumental scenes, visual-only scenes and built-in audio do not trigger singing transcription. A scene with lyrics needs a mapped singer and usable project/custom audio; a timing failure stops its prompt. The checkbox **Also auto-time lyric cues for single-shot scenes** retains the optional timing behavior for single shots.
 
-The `minimax-prompts` Agent API job and MCP `minimax_prompts` tool use the same default for multi-shot scenes and save `lyric_cue_map`, `lyric_performance_mode` and `lyric_shot_word_timing_enabled` with the prompt. They run as GPU jobs because timing uses Whisper. Existing prompts are unchanged until regenerated.
+The `minimax-prompts` Agent API job and MCP `minimax_prompts` tool use the same default for multi-shot scenes and save `lyric_cue_map`, `lyric_performance_mode` and `lyric_shot_word_timing_enabled` with the prompt. When transcription is needed they run as GPU jobs because timing uses Whisper. Existing prompts are unchanged until regenerated.
+
+### Approved timing and cut integrity
+
+For project-track scenes, the browser and Agent first request the planner's fully validated, approval-bound
+Timing Stem snapshot. When its source identity matches the scene plan, its cue text matches the current
+scene, and every required word is present, they convert its absolute times to scene-relative times in
+memory and do **not** queue Stable-ts. Approved SRT, approved words, timing stems and main audio are never
+modified. Custom scene audio keeps the existing transcription path because the project-track approval does
+not describe that audio.
+
+If there is no approval, if the approved text does not match edited scene lyrics, or if the relevant cues
+have no word timings, the existing scene-audio Stable-ts fallback remains available. A stale or unreadable
+approval, a changed scene-plan source hash, or an approved word/cue crossing the scene boundary stops the
+operation instead of silently falling back to a different timing authority.
+
+Cut placement retains the established inter-word midpoint behavior. If short gaps reject every midpoint,
+actual word edges are considered next. The final cut list is then checked: a boundary that still crosses a
+word stops prompt generation with an actionable error instead of clamping the word's start/end and emitting
+a mistimed lip-sync prompt.
+
+### Batch Refresh Approved Timings
+
+**Singer Assignment → Refresh Approved Timings** is the low-friction repair path for existing projects. It
+loads the approved snapshot once and evaluates every base-timeline scene, including complete older cue maps
+that **Auto Time All Scenes** intentionally skips. One review shows ready, already-correct, custom-audio,
+needs-review and not-eligible rows, with before/after vocal and shot-map details. Valid rows are selected by
+default and can be excluded individually.
+
+**Apply Selected Changes** validates that no selected map changed after the preview, then updates only the
+selected `lyric_cue_map`, `lyric_performance_mode` and `lyric_shot_word_timing_enabled` fields in one session
+save. Any preview drift aborts before mutation; a failed save restores every selected map. Approved SRT,
+words, stems and main audio are not written. Custom scene audio and review/conflict rows are never silently
+replaced by another timing source.
+
+After applying, **Regenerate Prompts for Changed Scenes** is a separate optional action. It reuses the normal
+MiniMax prompt generator with `skipAutoTiming: true`, so prompt creation cannot replace the refreshed cues.
+It saves prompt changes once, reports per-scene failures, and never starts a render.
 
 **Prompt Options → Use Structured outputs** defaults to off. Reference-to-video prompts use a compact `detailed_description` with shot prose and location picture references. Enable the option to include subject definitions, summary, retention analysis and audio sections. It is saved as `use_structured_outputs` and supports undo. Regenerate existing prompts to apply a changed option.
 

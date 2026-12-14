@@ -13,6 +13,8 @@ import {
   normalizeMiniMaxSpeakerAssignments,
   selectMiniMaxH3PassSettings,
   setMiniMaxH3Dmad,
+  setMiniMaxH3Int8MoE,
+  setMiniMaxH3Ref2VaMoE,
 } from "./minimax_h3.mjs";
 import { wireMiniMaxDmadSteps } from "./minimax_dmad_steps.mjs";
 import { editableMiniMaxH3Settings } from "./minimax_panel.mjs";
@@ -44,6 +46,8 @@ export function wireMiniMaxPanel({
   miniMaxTwoPassTeCacheDepth, miniMaxTwoPassTeDevice, miniMaxTwoPassTeEnd, miniMaxTwoPassTeMcs,
   miniMaxTwoPassTeProcessingControl, miniMaxTwoPassTeStart, miniMaxTwoPassUseFastVaeDecode,
   miniMaxUseCurrentSceneVideoButton, miniMaxUseLoras, miniMaxVideoReferenceRows,
+  miniMaxInt8MoeCheckbox,
+  miniMaxRef2vaMoeCheckbox,
   miniMaxVideoVaePicker, miniMaxWarmupFrames, pushHistory, renderMiniMaxSpeakerAssignmentPanel,
   requireActiveSegment, saveMiniMaxH3SettingsFromPanel, saveMiniMaxSceneInputsFromPanel, segmentImageSource,
   segmentTrack, selectedPerformerSubjectsForSegment, setMiniMaxH3ModeForSegment,
@@ -217,6 +221,43 @@ export function wireMiniMaxPanel({
         ? "RefMod pipeline on. Every scene now renders from the RefMods picked in the Reference Builder."
         : "Standard pipeline on. Every scene renders from reference images again.");
     };
+  }
+  // Opt-in experimental INT8 MoE profile. It belongs to the whole project and
+  // writes the only verified settings (single pass, Image to Video, built-in
+  // audio, 8 steps, res_multistep/simple). Turning it off restores what it replaced.
+  if (miniMaxInt8MoeCheckbox) {
+    miniMaxInt8MoeCheckbox.input.addEventListener("change", async () => {
+      const enable = Boolean(miniMaxInt8MoeCheckbox.input.checked);
+      pushHistory();
+      const settings = setMiniMaxH3Int8MoE(state.miniMaxH3Settings, enable);
+      state.miniMaxH3Settings = settings;
+      state.miniMaxH3TwoPassEnabled = settings.render_pass === "two_pass";
+      state.miniMaxH3ThreePassEnabled = settings.render_pass === "three_pass";
+      syncMiniMaxH3Panel();
+      await autoSaveSessionQuiet(`MiniMax H3 INT8 MoE experiment ${enable ? "on" : "off"}`);
+      toast(enable
+        ? "INT8 MoE (experimental) on. The verified settings are applied and this project now renders on the isolated experiment server. Locked scenes keep their own settings and are refused until they match the profile."
+        : "INT8 MoE (experimental) off. Your previous render settings are back.", false);
+    });
+  }
+  // Second opt-in experiment: REF2VA MoE (reference images, production 2 Pass
+  // with a non-Turbo Pass 1 expert and a Turbo4-folded Pass 2 expert).
+  // Mutually exclusive with the FL2V INT8 MoE profile above; enabling one
+  // restores whatever the other replaced and turns it off.
+  if (miniMaxRef2vaMoeCheckbox) {
+    miniMaxRef2vaMoeCheckbox.input.addEventListener("change", async () => {
+      const enable = Boolean(miniMaxRef2vaMoeCheckbox.input.checked);
+      pushHistory();
+      const settings = setMiniMaxH3Ref2VaMoE(state.miniMaxH3Settings, enable);
+      state.miniMaxH3Settings = settings;
+      state.miniMaxH3TwoPassEnabled = settings.render_pass === "two_pass";
+      state.miniMaxH3ThreePassEnabled = settings.render_pass === "three_pass";
+      syncMiniMaxH3Panel();
+      await autoSaveSessionQuiet(`MiniMax H3 REF2VA MoE experiment ${enable ? "on" : "off"}`);
+      toast(enable
+        ? "REF2VA MoE (experimental) on. Reference to Video, production 2 Pass (non-Turbo Pass 1 expert, learned latent upscale, Turbo4-folded Pass 2 expert plus the REF2V 4-step Turbo LoRA), with this scene's own audio mode kept (Built-in MiniMax Audio, or its Input Audio track staged for the isolated server). The Pass 2 expert must exist on the experiment server. Review the first clips. Locked scenes that do not match are refused."
+        : "REF2VA MoE (experimental) off. Your previous render settings are back.", false);
+    });
   }
   // Sampling method: Standard or DMAD. It fills in (or puts back) the DMAD LoRA, the refiner, the sampler settings and
   // the sigma shift for the settings being edited, which are the project's or, with the scene lock on, the scene's own.

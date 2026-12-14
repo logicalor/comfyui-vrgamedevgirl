@@ -84,6 +84,57 @@ export const MINIMAX_H3_SAMPLING_OPTIONS = [
   { value: "standard", label: "Standard" },
   { value: "dmad", label: "DMAD" },
 ];
+
+// Opt-in experimental render profile. "int8_moe" renders one scene through the
+// isolated h3-moe-experiment server (port 8190) with the verified INT8 MoE graph.
+// It is never a default and never falls back to the w6a8 graph. Python twin:
+// PROFILE_ID in runner/minimax_int8_moe.py.
+export const MINIMAX_H3_INT8_MOE_PROFILE = "int8_moe";
+export const MINIMAX_H3_INT8_MOE_LABEL = "MiniMax H3 INT8 MoE (experimental)";
+export const MINIMAX_H3_INT8_MOE_STEPS = 8;
+// The exact files the experiment verified. Any other name means the render is
+// refused, so the UI never swaps in a different model or loader.
+export const MINIMAX_H3_INT8_MOE_FILES = Object.freeze({
+  diffusion_model_name: "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+  clip_name: "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+  video_vae_name: "minimax_h3_video_vae_int8_convrot.safetensors",
+  audio_vae_name: "minimax_h3_audio_vae_fp32.safetensors",
+});
+// Second opt-in experiment: Reference to Video through the same isolated server,
+// with the REF2VA INT8 checkpoint and two MoE experts. It renders the production
+// 2 Pass structure: Pass 1 full denoise on the non-Turbo expert, learned latent
+// upscale, Pass 2 refinement on a Turbo4-folded expert plus the REF2V 4-step
+// Turbo LoRA (loaded for its attention deltas, FFN baked into the expert).
+// Python twin: PROFILE_VALUE / PROFILE_ID in runner/minimax_ref2va_moe.py.
+// Never the default, never a substitute for FL2V or w6a8.
+export const MINIMAX_H3_REF2VA_MOE_PROFILE = "ref2va_moe";
+export const MINIMAX_H3_REF2VA_MOE_LABEL = "MiniMax H3 REF2VA MoE (experimental)";
+export const MINIMAX_H3_REF2VA_MOE_PASS1_STEPS = 20;
+export const MINIMAX_H3_REF2VA_MOE_PASS2_STEPS = 2;
+export const MINIMAX_H3_REF2VA_MOE_PASS1_EXPERT_SHA256 = "3675595668141ae648bc9db81cecbeba13bc9f7876e064f5b9efb92417c132da";
+export const MINIMAX_H3_REF2VA_MOE_PASS2_EXPERT_SHA256 = "29c8026bde21a54980732c1488425d5ce3013c96343a87b227c90677c05ae376";
+export const MINIMAX_H3_REF2VA_MOE_TURBO_LORA = "Minimax-H3/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors";
+export const MINIMAX_H3_REF2VA_MOE_LATENT_UPSCALER = "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors";
+export const MINIMAX_H3_REF2VA_MOE_FILES = Object.freeze({
+  diffusion_model_name: "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+  clip_name: "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+  video_vae_name: "minimax_h3_video_vae_int8_convrot.safetensors",
+  audio_vae_name: "minimax_h3_audio_vae_fp32.safetensors",
+});
+export const MINIMAX_H3_EXPERIMENTAL_PROFILES = Object.freeze([
+  MINIMAX_H3_INT8_MOE_PROFILE,
+  MINIMAX_H3_REF2VA_MOE_PROFILE,
+]);
+export function normalizeMiniMaxH3ExperimentalProfile(value) {
+  const clean = String(value || "").trim().toLowerCase();
+  return MINIMAX_H3_EXPERIMENTAL_PROFILES.includes(clean) ? clean : "";
+}
+export function isMiniMaxH3Int8MoEProfile(settings) {
+  return normalizeMiniMaxH3ExperimentalProfile(settings?.experimental_profile) === MINIMAX_H3_INT8_MOE_PROFILE;
+}
+export function isMiniMaxH3Ref2VaMoEProfile(settings) {
+  return normalizeMiniMaxH3ExperimentalProfile(settings?.experimental_profile) === MINIMAX_H3_REF2VA_MOE_PROFILE;
+}
 // The two DMAD files, both in models/loras. Pass 1 gets the DMAD LoRA, pass 2 gets the refiner as its Turbo LoRA.
 // Download links and the installer are in models.mjs (DMAD_MODEL_FILES).
 export const MINIMAX_H3_DMAD_LORA_NAME = "dmad_minimax_h3_4step_full_critic_comfyui.safetensors";
@@ -124,6 +175,11 @@ export function normalizeMiniMaxI2VTransitionStyle(value) {
 }
 export const DEFAULT_MINIMAX_H3_SETTINGS = {
   pipeline: "standard",
+  // "" (off), "int8_moe" (FL2V) or "ref2va_moe" (reference images). Opt-in
+  // experimental profiles; see MINIMAX_H3_INT8_MOE_PROFILE / MINIMAX_H3_REF2VA_MOE_PROFILE.
+  experimental_profile: "",
+  int8_moe_backup: {},
+  ref2va_moe_backup: {},
   // DMAD sampling (see MINIMAX_H3_DMAD_PRESET). dmad_backup holds the values DMAD replaced so Standard can restore them.
   use_dmad: false,
   dmad_backup: {},
@@ -454,6 +510,280 @@ export function setMiniMaxH3Dmad(settings, enabled) {
   return cloneMiniMaxH3Settings({ ...update(cloneMiniMaxH3Settings(source)), ...profileSets });
 }
 
+// Opt-in INT8 MoE profile. Turning it on writes the only verified settings and
+// remembers what it replaced, the same way DMAD does. Turning it off restores
+// them. The project pipeline is never changed here (RefMod is refused instead).
+const INT8_MOE_SETTING_KEYS = [
+  "video_mode", "render_pass", "audio_mode", "sampler_name", "scheduler", "steps", "steps_before_turbo", "denoise",
+  "use_turbo_lora", "use_loras", "lora_count", "loras", "use_dmad", "continuity_mode",
+  "sigma_pass1_enabled", "sigma_pass2_enabled", "use_te_speed", "use_feedforward",
+  "use_block_sparse_attention", "use_fast_vae_decode", "use_memory_efficient_sage_attention",
+  "diffusion_model_name", "clip_name", "video_vae_name", "audio_vae_name",
+];
+const INT8_MOE_VERIFIED_SETTINGS = Object.freeze({
+  video_mode: "image_to_video",
+  render_pass: "single",
+  audio_mode: "built_in_audio",
+  sampler_name: "res_multistep",
+  scheduler: "simple",
+  steps: MINIMAX_H3_INT8_MOE_STEPS,
+  denoise: 1,
+  use_turbo_lora: false,
+  use_loras: false,
+  lora_count: 0,
+  loras: [],
+  use_dmad: false,
+  continuity_mode: "off",
+  sigma_pass1_enabled: false,
+  sigma_pass2_enabled: false,
+  use_te_speed: false,
+  use_feedforward: false,
+  use_block_sparse_attention: false,
+  use_fast_vae_decode: false,
+  use_memory_efficient_sage_attention: false,
+  ...MINIMAX_H3_INT8_MOE_FILES,
+});
+
+export function setMiniMaxH3Int8MoE(settings, enabled) {
+  let current = cloneMiniMaxH3Settings(settings);
+  if (enabled && normalizeMiniMaxH3ExperimentalProfile(current.experimental_profile) === MINIMAX_H3_REF2VA_MOE_PROFILE) {
+    // The two experiments share one isolated GPU and one graph each; never both.
+    current = setMiniMaxH3Ref2VaMoE(current, false);
+  }
+  if (!enabled) {
+    // Disabling one profile must never clear the other one.
+    if (normalizeMiniMaxH3ExperimentalProfile(current.experimental_profile) === MINIMAX_H3_REF2VA_MOE_PROFILE) {
+      return current;
+    }
+    const restore = current.int8_moe_backup && typeof current.int8_moe_backup === "object" ? current.int8_moe_backup : {};
+    return cloneMiniMaxH3Settings({
+      ...current,
+      ...restore,
+      experimental_profile: "",
+      int8_moe_backup: {},
+    });
+  }
+  const backup = Object.fromEntries(INT8_MOE_SETTING_KEYS
+    .filter((key) => current[key] !== undefined)
+    .map((key) => [key, JSON.parse(JSON.stringify(current[key]))]));
+  return cloneMiniMaxH3Settings({
+    ...current,
+    ...INT8_MOE_VERIFIED_SETTINGS,
+    experimental_profile: MINIMAX_H3_INT8_MOE_PROFILE,
+    int8_moe_backup: backup,
+  });
+}
+
+// Client-side preflight. The backend repeats every check and refuses the same
+// settings; this exists so the user sees the reason before a render starts.
+export function miniMaxH3Int8MoEProblems(settings) {
+  const source = cloneMiniMaxH3Settings(settings);
+  const problems = [];
+  const baseName = (value) => String(value || "").trim().replace(/\\/g, "/").split("/").pop();
+  if (normalizeMiniMaxH3Pipeline(source.pipeline) !== "standard") {
+    problems.push("Switch the project to the Standard pipeline. RefMod was not part of the verified INT8 MoE run.");
+  }
+  if (normalizeMiniMaxH3Mode(source.video_mode) !== "image_to_video") {
+    problems.push("Set Video mode to Image to Video. That is the only mode the INT8 MoE experiment rendered.");
+  }
+  if (source.render_pass !== "single") {
+    problems.push("Set the render pass to Single pass. Two pass and 2 Pass Advanced were never run with the MoE expert.");
+  }
+  if (normalizeMiniMaxH3AudioMode(source.audio_mode) !== "built_in_audio") {
+    problems.push("Set Audio mode to Built-in MiniMax Audio. The verified graph has no Audio Drive path.");
+  }
+  if (normalizeMiniMaxH3ContinuityMode(source.continuity_mode) !== "off") {
+    problems.push("Turn between-scene continuity off. Masked latent continuation was not verified with MoE.");
+  }
+  if (Number(source.steps) !== MINIMAX_H3_INT8_MOE_STEPS) {
+    problems.push(`Set Steps to ${MINIMAX_H3_INT8_MOE_STEPS}. The baked eight-step Turbo LoRA is trained for that count.`);
+  }
+  if (String(source.sampler_name) !== "res_multistep" || String(source.scheduler) !== "simple") {
+    problems.push("Set the sampler to res_multistep and the scheduler to simple.");
+  }
+  if (Math.abs(Number(source.denoise) - 1) > 1e-6) {
+    problems.push("Set Denoise to 1.");
+  }
+  if (source.use_turbo_lora) problems.push("Turn Use Turbo LoRA off. The Turbo LoRA is baked into the expert.");
+  if (source.use_loras && (source.loras || []).some((item) => String(item?.name || "").trim())) {
+    problems.push("Turn optional MiniMax LoRAs off. Only the baked Turbo LoRA belongs to this profile.");
+  }
+  if (source.use_dmad) problems.push("Turn DMAD off.");
+  if (source.sigma_pass1_enabled || source.sigma_pass2_enabled) problems.push("Turn Sigma shift off.");
+  for (const [key, label] of [
+    ["use_te_speed", "TE-Speed"], ["use_feedforward", "Feedforward"],
+    ["use_block_sparse_attention", "Block-sparse attention"], ["use_fast_vae_decode", "Fast VAE decode"],
+    ["use_memory_efficient_sage_attention", "Memory-efficient Sage Attention"],
+  ]) {
+    if (source[key]) problems.push(`Turn ${label} off. It is not part of the verified INT8 MoE graph.`);
+  }
+  for (const [key, expected, label] of [
+    ["diffusion_model_name", MINIMAX_H3_INT8_MOE_FILES.diffusion_model_name, "diffusion model"],
+    ["clip_name", MINIMAX_H3_INT8_MOE_FILES.clip_name, "text encoder"],
+    ["video_vae_name", MINIMAX_H3_INT8_MOE_FILES.video_vae_name, "video VAE"],
+    ["audio_vae_name", MINIMAX_H3_INT8_MOE_FILES.audio_vae_name, "audio VAE"],
+  ]) {
+    const value = String(source[key] || "").trim();
+    if (value && baseName(value) !== baseName(expected)) {
+      problems.push(`Select ${expected} as the ${label}. The profile never swaps in another file.`);
+    }
+  }
+  return problems;
+}
+
+// Opt-in REF2VA MoE profile. Same backup/restore contract as the FL2V profile,
+// but Reference to Video on the production 2 Pass path: Pass 1 full denoise on
+// the non-Turbo expert, learned latent upscale, Pass 2 refinement on the
+// Turbo4-folded expert plus the REF2V 4-step Turbo LoRA. Python twin:
+// runner/minimax_ref2va_moe.py.
+const REF2VA_MOE_SETTING_KEYS = [
+  "video_mode", "render_pass", "audio_mode",
+  "use_loras", "lora_count", "loras", "use_dmad",
+  "sigma_pass1_enabled", "sigma_pass2_enabled", "use_te_speed", "use_feedforward",
+  "use_block_sparse_attention", "use_fast_vae_decode", "use_memory_efficient_sage_attention",
+  "diffusion_model_name", "clip_name", "video_vae_name", "audio_vae_name",
+  "two_pass_lora_name", "two_pass_lora_strength",
+  "two_pass_latent_upscaler_name", "two_pass_low_vram_h3", "pass2_chunking",
+];
+const REF2VA_MOE_VERIFIED_SETTINGS = Object.freeze({
+  video_mode: "reference_to_video",
+  render_pass: "two_pass",
+  // Audio mode is the caller's choice and is preserved: Built-in MiniMax audio
+  // and Input Audio (the production Audio Drive graph) both run on this profile.
+  // It is still in REF2VA_MOE_SETTING_KEYS, so disabling the profile restores it.
+  // The scene's own pass steps, samplers, schedulers, denoise, seeds, latent
+  // scale and resize/CRF are left exactly as they are: the profile only sets the
+  // files, the required LoRA, and the accelerators this graph cannot run.
+  use_loras: false,
+  lora_count: 0,
+  loras: [],
+  use_dmad: false,
+  // Continuity is left exactly as the project/scene has it: the production
+  // masked-continuation patch is supported, so the profile never forces it off.
+  sigma_pass1_enabled: false,
+  sigma_pass2_enabled: false,
+  use_te_speed: false,
+  use_feedforward: false,
+  use_block_sparse_attention: false,
+  use_fast_vae_decode: false,
+  use_memory_efficient_sage_attention: false,
+  two_pass_lora_name: MINIMAX_H3_REF2VA_MOE_TURBO_LORA,
+  two_pass_lora_strength: 1,
+  two_pass_latent_upscaler_name: MINIMAX_H3_REF2VA_MOE_LATENT_UPSCALER,
+  two_pass_low_vram_h3: false,
+  pass2_chunking: "auto",
+  ...MINIMAX_H3_REF2VA_MOE_FILES,
+});
+
+export function setMiniMaxH3Ref2VaMoE(settings, enabled) {
+  let current = cloneMiniMaxH3Settings(settings);
+  if (enabled && normalizeMiniMaxH3ExperimentalProfile(current.experimental_profile) === MINIMAX_H3_INT8_MOE_PROFILE) {
+    // The two experiments share one isolated GPU and one graph each; never both.
+    current = setMiniMaxH3Int8MoE(current, false);
+  }
+  if (!enabled) {
+    // Disabling one profile must never clear the other one.
+    if (normalizeMiniMaxH3ExperimentalProfile(current.experimental_profile) === MINIMAX_H3_INT8_MOE_PROFILE) {
+      return current;
+    }
+    const restore = current.ref2va_moe_backup && typeof current.ref2va_moe_backup === "object" ? current.ref2va_moe_backup : {};
+    return cloneMiniMaxH3Settings({
+      ...current,
+      ...restore,
+      experimental_profile: "",
+      ref2va_moe_backup: {},
+    });
+  }
+  const backup = Object.fromEntries(REF2VA_MOE_SETTING_KEYS
+    .filter((key) => current[key] !== undefined)
+    .map((key) => [key, JSON.parse(JSON.stringify(current[key]))]));
+  return cloneMiniMaxH3Settings({
+    ...current,
+    ...REF2VA_MOE_VERIFIED_SETTINGS,
+    experimental_profile: MINIMAX_H3_REF2VA_MOE_PROFILE,
+    ref2va_moe_backup: backup,
+  });
+}
+
+// Client-side preflight for the REF2VA experiment. The backend repeats every
+// check and refuses the same settings; this exists so the user sees the reason
+// before a render starts.
+export function miniMaxH3Ref2VaMoEProblems(settings, options = {}) {
+  const source = cloneMiniMaxH3Settings(settings);
+  const problems = [];
+  const baseName = (value) => String(value || "").trim().replace(/\\/g, "/").split("/").pop();
+  if (normalizeMiniMaxH3Pipeline(source.pipeline) !== "standard") {
+    problems.push("Switch the project to the Standard pipeline. RefMod was not part of this experiment.");
+  }
+  if (normalizeMiniMaxH3Mode(source.video_mode) !== "reference_to_video") {
+    problems.push("Set Video mode to Reference to Video. The REF2VA MoE experiment renders from reference images only.");
+  }
+  if (source.render_pass !== "two_pass") {
+    problems.push("Set the render pass to 2 Pass. This profile is the production two-pass structure: Pass 1 generation, learned latent upscale, Pass 2 refinement.");
+  }
+  // Both production audio modes run on this profile and the scene's own choice is
+  // kept. Input Audio needs a source track; Built-in MiniMax Audio generates it.
+  if (normalizeMiniMaxH3AudioMode(source.audio_mode) === "input_audio") {
+    const audioPath = String(options?.audioPath ?? "").trim();
+    if (!audioPath) {
+      problems.push("Audio mode is Input Audio, but this scene has no source track. Load the project audio (or a custom scene track), or set this scene to Built-in MiniMax Audio.");
+    }
+  }
+  const continuity = normalizeMiniMaxH3ContinuityMode(source.continuity_mode);
+  if (!["off", "latent_continuation_masked"].includes(continuity)) {
+    problems.push("Set between-scene continuity to Off or Latent Continuation Masked.");
+  }
+  if (Number(source.two_pass_pass1_steps) < 1 || Number(source.two_pass_pass1_steps) > 1000) {
+    problems.push("Set Pass 1 steps between 1 and 1000.");
+  }
+  if (Number(source.two_pass_pass2_steps) < 1 || Number(source.two_pass_pass2_steps) > 1000) {
+    problems.push("Set Pass 2 steps between 1 and 1000.");
+  }
+  if (baseName(source.two_pass_lora_name) !== baseName(MINIMAX_H3_REF2VA_MOE_TURBO_LORA)) {
+    problems.push(`Select ${MINIMAX_H3_REF2VA_MOE_TURBO_LORA} as the two-pass Turbo LoRA. The Pass 2 expert is built with it folded in.`);
+  }
+  if (Math.abs(Number(source.two_pass_lora_strength) - 1) > 1e-6) {
+    problems.push("Set the two-pass Turbo LoRA strength to 1. It is baked into the Pass 2 expert at 1.0; strength needs an expert rebuild.");
+  }
+  if (source.use_loras && (source.loras || []).some((item) => String(item?.name || "").trim())) {
+    problems.push("Turn optional MiniMax LoRAs off. Their FFN deltas cannot patch the MoE experts.");
+  }
+  if (source.use_dmad) problems.push("Turn DMAD off.");
+  if (source.sigma_pass1_enabled || source.sigma_pass2_enabled) problems.push("Turn Sigma shift off.");
+  for (const [key, label] of [
+    ["use_te_speed", "TE-Speed"], ["use_feedforward", "Feedforward"],
+    ["use_block_sparse_attention", "Block-sparse attention"], ["use_fast_vae_decode", "Fast VAE decode"],
+    ["use_memory_efficient_sage_attention", "Memory-efficient Sage Attention"],
+    ["two_pass_use_te_speed", "Two-pass TE-Speed"], ["two_pass_use_feedforward", "Two-pass feedforward"],
+    ["two_pass_use_block_sparse_attention", "Two-pass block-sparse attention"],
+    ["two_pass_use_fast_vae_decode", "Two-pass fast VAE decode"],
+  ]) {
+    if (source[key]) problems.push(`Turn ${label} off. It is not part of the REF2VA MoE graph.`);
+  }
+  if (source.two_pass_low_vram_h3) {
+    problems.push("Turn Low-VRAM H3 two-pass off. It rewrites the graph with a tail that has not been validated with the MoE experts.");
+  }
+  if (!["off", "auto"].includes(String(source.pass2_chunking || "off").trim().toLowerCase())) {
+    problems.push("Set Pass 2 in windows to auto or off.");
+  }
+  if (!["match", "max"].includes(String(source.ref_image_size || "match").trim().toLowerCase())) {
+    problems.push("Set Reference image size to match or max.");
+  }
+  for (const [key, expected, label] of [
+    ["diffusion_model_name", MINIMAX_H3_REF2VA_MOE_FILES.diffusion_model_name, "diffusion model"],
+    ["clip_name", MINIMAX_H3_REF2VA_MOE_FILES.clip_name, "text encoder"],
+    ["video_vae_name", MINIMAX_H3_REF2VA_MOE_FILES.video_vae_name, "video VAE"],
+    ["audio_vae_name", MINIMAX_H3_REF2VA_MOE_FILES.audio_vae_name, "audio VAE"],
+    ["two_pass_latent_upscaler_name", MINIMAX_H3_REF2VA_MOE_LATENT_UPSCALER, "latent upscaler"],
+  ]) {
+    const value = String(source[key] || "").trim();
+    if (value && baseName(value) !== baseName(expected)) {
+      problems.push(`Select ${expected} as the ${label}. The profile never swaps in another file.`);
+    }
+  }
+  return problems;
+}
+
 function sigmaShiftValue(value, fallback) {
   const number = Number(value);
   return Number.isFinite(number) ? Math.max(0.01, Math.min(100, number)) : fallback;
@@ -760,6 +1090,13 @@ export function cloneMiniMaxH3Settings(value = {}) {
     ...DEFAULT_MINIMAX_H3_SETTINGS,
     ...source,
     pipeline,
+    experimental_profile: normalizeMiniMaxH3ExperimentalProfile(source.experimental_profile),
+    int8_moe_backup: source.int8_moe_backup && typeof source.int8_moe_backup === "object" && !Array.isArray(source.int8_moe_backup)
+      ? source.int8_moe_backup
+      : {},
+    ref2va_moe_backup: source.ref2va_moe_backup && typeof source.ref2va_moe_backup === "object" && !Array.isArray(source.ref2va_moe_backup)
+      ? source.ref2va_moe_backup
+      : {},
     use_dmad: dmad,
     dmad_backup: dmad ? dmadSettingsObject(source.dmad_backup) : {},
     sigma_pass1_enabled: Boolean(source.sigma_pass1_enabled ?? DEFAULT_MINIMAX_H3_SETTINGS.sigma_pass1_enabled),

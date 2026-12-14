@@ -115,6 +115,23 @@ export function buildMiniMaxPanel({
   const miniMaxRefmodNote = document.createElement("div");
   miniMaxRefmodNote.textContent = "RefMod pipeline: one mode, RefMod to Video, with Single or 2 Pass. Every scene uses the saved RefMods picked on its Reference Builder cards, and the prompt names them as <Video n> and <Picture n>.";
   miniMaxRefmodNote.style.cssText = "display:none;font-size:11px;color:#a5f3fc;line-height:1.45;border:1px solid #155e75;border-radius:6px;background:#06202e;padding:7px 9px;";
+  // Opt-in experimental INT8 MoE profile. Off by default. Turning it on writes the
+  // only verified settings (see setMiniMaxH3Int8MoE) and never changes the project
+  // pipeline; turning it off puts the previous settings back.
+  const miniMaxInt8MoeCheckbox = makeCheckbox("Experimental: MiniMax H3 INT8 MoE");
+  miniMaxInt8MoeCheckbox.input.setAttribute("aria-label", "Experimental MiniMax H3 INT8 MoE profile");
+  miniMaxInt8MoeCheckbox.wrapper.title = "Render this scene through the isolated h3-moe-experiment server (port 8190) with the verified INT8 MoE graph: Image to Video, single pass, built-in MiniMax audio, 8 steps, res_multistep/simple, CPU text encoder, the exact INT8 checkpoint and its MoE expert. It never falls back to the standard w6a8 graph.";
+  const miniMaxInt8MoeNote = document.createElement("div");
+  miniMaxInt8MoeNote.textContent = "INT8 MoE is experimental. Only one shot at 864x480 / 124 frames / 8 steps was reviewed, and it was slower than w6a8. It renders on the separate experiment server, in Image to Video with Built-in MiniMax audio and a single pass; it has no draft, 2 Pass, RefMod or continuity, and the render is refused rather than switched to another model or loader. Turn it off to restore your previous settings.";
+  miniMaxInt8MoeNote.style.cssText = "display:none;font-size:11px;color:#fcd34d;line-height:1.45;border:1px solid #92400e;border-radius:6px;background:#2b1a04;padding:7px 9px;";
+  // Second opt-in experiment: Reference to Video with the REF2VA checkpoint and
+  // two MoE experts on the production 2 Pass path. Mutually exclusive with INT8 MoE (FL2V).
+  const miniMaxRef2vaMoeCheckbox = makeCheckbox("Experimental: MiniMax H3 REF2VA MoE");
+  miniMaxRef2vaMoeCheckbox.input.setAttribute("aria-label", "Experimental MiniMax H3 REF2VA MoE profile");
+  miniMaxRef2vaMoeCheckbox.wrapper.title = "Render this scene through the isolated h3-moe-experiment server (port 8190) from reference images, on the production 2 Pass structure: Pass 1 full denoise on the non-Turbo REF2VA MoE expert, learned latent upscale, then Pass 2 refinement on a Turbo4-folded expert plus the REF2V 4-step Turbo LoRA. Both audio modes are supported (Built-in MiniMax Audio, or the scene's own track through the production Audio Drive graph), the CPU text encoder is used, and hashes are checked before queueing. It never falls back to the FL2V MoE or standard w6a8 graph.";
+  const miniMaxRef2vaMoeNote = document.createElement("div");
+  miniMaxRef2vaMoeNote.textContent = "REF2VA MoE is a new experiment. It renders a scene from one or more reference images with the production 2 Pass pipeline: Pass 1 generates at low resolution on the non-Turbo expert, the learned latent upscale runs, and Pass 2 refines on an expert with the REF2V 4-step Turbo LoRA folded in (the LoRA is also loaded for its attention deltas). It requires that Pass 2 expert, built once on the experiment server; the profile refuses to render without it. Reference to Video, either Built-in MiniMax Audio or the scene's Input Audio (the prepared scene excerpt is staged for the isolated server and drives the render), no last frame and no video references. Masked continuity and the scene's own pass steps/samplers are honoured. It is mutually exclusive with INT8 MoE (FL2V) and never falls back to another graph.";
+  miniMaxRef2vaMoeNote.style.cssText = "display:none;font-size:11px;color:#fde68a;line-height:1.45;border:1px solid #a16207;border-radius:6px;background:#2a2004;padding:7px 9px;";
   const miniMaxModeSelect = makeSelect(MINIMAX_H3_MODE_OPTIONS, DEFAULT_MINIMAX_H3_SETTINGS.video_mode);
   miniMaxModeSelect.setAttribute("aria-label", "MiniMax H3 video mode");
   const miniMaxModeChooser = makeField("Video mode", miniMaxModeSelect);
@@ -788,10 +805,12 @@ export function buildMiniMaxPanel({
   miniMaxAutoTimeBeforePrompt.input.title = "Multi-shot singing scenes are timed automatically. Enable this to also time single-shot singing scenes before writing prompts.";
   const miniMaxAutoTimeAllScenesButton = makeButton("Auto Time All Scenes", "primary");
   miniMaxAutoTimeAllScenesButton.title = "Run Stable-ts lyric timing for every eligible singing scene now, so the cue timing can be reviewed before prompts are created.";
+  const miniMaxRefreshApprovedTimingsButton = makeButton("Refresh Approved Timings", "primary");
+  miniMaxRefreshApprovedTimingsButton.title = "Evaluate every scene against the approved vocal-stem words, review all changes together, then apply selected cue maps in one save. No rendering.";
   const miniMaxAutoTimeBeforePromptNote = document.createElement("div");
-  miniMaxAutoTimeBeforePromptNote.textContent = "Multi-shot singing scenes automatically wait for Stable-ts lyric-to-shot timing before prompts are written. Complete existing cue timings are kept. Enable the checkbox for single-shot scenes too. Auto Time All Scenes fills eligible scenes now for review. Timing requires scene lyrics, a mapped singer, and usable scene/project audio.";
+  miniMaxAutoTimeBeforePromptNote.textContent = "Multi-shot singing scenes automatically wait for Stable-ts lyric-to-shot timing before prompts are written. Complete existing cue timings are kept. Enable the checkbox for single-shot scenes too. Auto Time All Scenes fills eligible scenes now for review. Refresh Approved Timings reviews every scene, including complete maps, and applies selected changes together without rendering. Timing requires scene lyrics, a mapped singer, and usable scene/project audio.";
   miniMaxAutoTimeBeforePromptNote.style.cssText = "font-size:11px;color:#94a3b8;line-height:1.45;margin:-3px 4px 2px;";
-  miniMaxSpeakerAssignmentPanel.append(miniMaxSpeakerAssignmentNote, miniMaxAutoTimeBeforePrompt.wrapper, miniMaxAutoTimeAllScenesButton, miniMaxAutoTimeBeforePromptNote, miniMaxSpeakerAssignmentList, miniMaxAddSpeakerCueButton);
+  miniMaxSpeakerAssignmentPanel.append(miniMaxSpeakerAssignmentNote, miniMaxAutoTimeBeforePrompt.wrapper, miniMaxAutoTimeAllScenesButton, miniMaxRefreshApprovedTimingsButton, miniMaxAutoTimeBeforePromptNote, miniMaxSpeakerAssignmentList, miniMaxAddSpeakerCueButton);
   const miniMaxAudioNote = document.createElement("div");
   miniMaxAudioNote.style.cssText = "font-size:11px;color:#a1a1aa;line-height:1.4;";
   const useSceneMiniMaxH3Settings = makeCheckbox("Lock MiniMax mode, models, and video settings for this scene", false);
@@ -862,18 +881,21 @@ export function buildMiniMaxPanel({
     chooser: miniMaxSamplingChooser, buttons: miniMaxSamplingButtons, note: miniMaxDmadNote, status: miniMaxDmadStatus,
     sigmaSection: miniMaxSigmaSettings, sigmaControls, steps: miniMaxDmadSteps, stepsControls: dmadStepsControls,
   };
-  miniMaxEnginePanel.append(miniMaxVideoProfileRow, miniMaxPipelineChooser, miniMaxSamplingChooser, miniMaxDmadNote, miniMaxDmadSteps, miniMaxDmadStatus, miniMaxRefmodNote, miniMaxModeChooser, miniMaxPassChooser, miniMaxSubTabs.wrapper, miniMaxSceneVideoButton);
+  miniMaxEnginePanel.append(miniMaxVideoProfileRow, miniMaxPipelineChooser, miniMaxSamplingChooser, miniMaxDmadNote, miniMaxDmadSteps, miniMaxDmadStatus, miniMaxRefmodNote, miniMaxModeChooser, miniMaxPassChooser, miniMaxSubTabs.wrapper, miniMaxSceneVideoButton, miniMaxInt8MoeCheckbox.wrapper, miniMaxInt8MoeNote, miniMaxRef2vaMoeCheckbox.wrapper, miniMaxRef2vaMoeNote);
 
   return {
     advancedTwoPassControls, miniMaxAccelerationControls, miniMaxAddSpeakerCueButton,
     miniMaxAdvancedLatentUpscalerPicker, miniMaxAdvancedSettings, miniMaxAdvancedVramPreset, miniMaxAspectRatio, miniMaxAudioMode,
     miniMaxAudioNote, miniMaxAudioVaePicker, miniMaxAutoTimeAllScenesButton, miniMaxAutoTimeBeforePrompt,
+    miniMaxRefreshApprovedTimingsButton,
     miniMaxClipPicker, miniMaxContinuityMode, miniMaxContinuityNote, miniMaxContinuitySection, miniMaxContinuityPromptFromLastFrame,
     miniMaxCooldownFrames, miniMaxCreatePromptButton, miniMaxDenoise, miniMaxDiffusionModelPicker, miniMaxEnhancePromptButton,
     miniMaxEasyCacheBypass, miniMaxEasyCacheEndPercent, miniMaxEasyCacheReuseThreshold,
     miniMaxEasyCacheSettings, miniMaxEasyCacheStartPercent, miniMaxEasyCacheVerbose,
     miniMaxEditContinuityPromptInstructionsButton, miniMaxEditInstructionsButton, miniMaxEnginePanel,
     miniMaxFp16Accumulation, miniMaxImageModeSource, miniMaxKeyframes, miniMaxContinuationDirection, miniMaxContinuationDirectionField, miniMaxPromptAutoNote,
+    miniMaxInt8MoeCheckbox, miniMaxInt8MoeNote,
+    miniMaxRef2vaMoeCheckbox, miniMaxRef2vaMoeNote,
     miniMaxContinuationStart, miniMaxContinuationStartField, miniMaxContinuationStartValue,
     miniMaxLatentContextFrames, miniMaxLatentContinuationRow,
     miniMaxLatentStatusPill, miniMaxLocationTransitionControls, miniMaxLocationTransitionCustom,

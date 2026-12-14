@@ -1,0 +1,578 @@
+{
+ "1": {
+  "class_type": "MiniMaxH3INT8FastLoader",
+  "inputs": {
+   "unet_name": "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+  },
+  "_meta": {
+   "title": "Load MiniMax H3 REF2VA INT8 (ROCm)"
+  }
+ },
+ "20": {
+  "class_type": "H3MoEApply",
+  "inputs": {
+   "model": [
+    "1",
+    0
+   ],
+   "experts_file": "h3_moe_minimax-h3_ref2va_pruned_int8_convrot.safetensors",
+   "log_routing": false
+  },
+  "_meta": {
+   "title": "H3 MoE Apply - Pass 1 (non-Turbo expert)"
+  }
+ },
+ "21": {
+  "class_type": "H3MoEApply",
+  "inputs": {
+   "model": [
+    "1",
+    0
+   ],
+   "experts_file": "h3_moe_int8_ref2va_turbo4.safetensors",
+   "log_routing": false
+  },
+  "_meta": {
+   "title": "H3 MoE Apply - Pass 2 (4-step Turbo expert)"
+  }
+ },
+ "207": {
+  "class_type": "LoraLoaderBypassModelOnly",
+  "inputs": {
+   "model": [
+    "21",
+    0
+   ],
+   "lora_name": "Minimax-H3/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+   "strength_model": 1.0
+  },
+  "_meta": {
+   "title": "Load REF2V 4-step Turbo LoRA (bypass, attention deltas)"
+  }
+ },
+ "128": {
+  "class_type": "CLIPLoader",
+  "inputs": {
+   "clip_name": "Minimax-H3/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+   "type": "minimax",
+   "device": "cpu"
+  },
+  "_meta": {
+   "title": "Load CLIP (CPU)"
+  }
+ },
+ "119": {
+  "class_type": "VAELoader",
+  "inputs": {
+   "vae_name": "minimax_h3_video_vae_int8_convrot.safetensors"
+  },
+  "_meta": {
+   "title": "Load Video VAE (INT8)"
+  }
+ },
+ "120": {
+  "class_type": "VAELoader",
+  "inputs": {
+   "vae_name": "Minimax-H3/minimax_h3_audio_vae_fp32.safetensors"
+  },
+  "_meta": {
+   "title": "Load Audio VAE (fp32)"
+  }
+ },
+ "180": {
+  "class_type": "VRGDG_MiniMaxH3ReferenceMediaFromPaths",
+  "inputs": {
+   "image_paths": "[]",
+   "video_references": "[]"
+  },
+  "_meta": {
+   "title": "BUILDER INPUTS - Ordered H3 Reference Images"
+  }
+ },
+ "136": {
+  "class_type": "MiniMaxH3ReferenceToVideo",
+  "inputs": {
+   "clip": [
+    "128",
+    0
+   ],
+   "vae": [
+    "119",
+    0
+   ],
+   "audio_vae": [
+    "120",
+    0
+   ],
+   "prompt": [
+    "138",
+    0
+   ],
+   "width": [
+    "186",
+    1
+   ],
+   "height": [
+    "187",
+    1
+   ],
+   "length": [
+    "131",
+    1
+   ],
+   "ref_image_size": "match",
+   "ref_images.ref_image_0": [
+    "180",
+    0
+   ],
+   "ref_images.ref_image_1": [
+    "180",
+    1
+   ],
+   "ref_images.ref_image_2": [
+    "180",
+    2
+   ],
+   "ref_images.ref_image_3": [
+    "180",
+    3
+   ],
+   "ref_images.ref_image_4": [
+    "180",
+    4
+   ],
+   "ref_images.ref_image_5": [
+    "180",
+    5
+   ],
+   "ref_images.ref_image_6": [
+    "180",
+    6
+   ],
+   "ref_images.ref_image_7": [
+    "180",
+    7
+   ],
+   "ref_images.ref_image_8": [
+    "180",
+    8
+   ]
+  },
+  "_meta": {
+   "title": "MiniMax H3 Reference to Video"
+  }
+ },
+ "115": {
+  "class_type": "PrimitiveInt",
+  "inputs": {
+   "value": 1920
+  },
+  "_meta": {
+   "title": "BUILDER INPUT - Desired Final Width"
+  }
+ },
+ "184": {
+  "class_type": "PrimitiveInt",
+  "inputs": {
+   "value": 1080
+  },
+  "_meta": {
+   "title": "BUILDER INPUT - Desired Final Height"
+  }
+ },
+ "185": {
+  "class_type": "PrimitiveFloat",
+  "inputs": {
+   "value": 2.0
+  },
+  "_meta": {
+   "title": "BUILDER INPUT - Learned Latent Upscale Scale"
+  }
+ },
+ "186": {
+  "class_type": "ComfyMathExpression",
+  "inputs": {
+   "expression": "max(32, ceil((a / b) / 32) * 32)",
+   "values.a": [
+    "115",
+    0
+   ],
+   "values.b": [
+    "185",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "AUTO - Aligned First Pass Width"
+  }
+ },
+ "187": {
+  "class_type": "ComfyMathExpression",
+  "inputs": {
+   "expression": "max(32, ceil((a / b) / 32) * 32)",
+   "values.a": [
+    "184",
+    0
+   ],
+   "values.b": [
+    "185",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "AUTO - Aligned First Pass Height"
+  }
+ },
+ "188": {
+  "class_type": "VRGDG_MiniMaxH3LatentUpscaleModelLoader",
+  "inputs": {
+   "model_name": "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors",
+   "device": "cuda",
+   "precision": "bf16"
+  },
+  "_meta": {
+   "title": "BUILDER INPUT - MiniMax H3 Latent Upscale Model"
+  }
+ },
+ "132": {
+  "class_type": "PrimitiveFloat",
+  "inputs": {
+   "value": 5
+  },
+  "_meta": {
+   "title": "BUILDER INPUT - Duration"
+  }
+ },
+ "131": {
+  "class_type": "ComfyMathExpression",
+  "inputs": {
+   "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17",
+   "values.a": [
+    "132",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "H3 Duration To Valid Frame Count"
+  }
+ },
+ "138": {
+  "class_type": "PrimitiveStringMultiline",
+  "inputs": {
+   "value": "Use the ordered MiniMax H3 reference images."
+  },
+  "_meta": {
+   "title": "BUILDER INPUT - Prompt"
+  }
+ },
+ "129": {
+  "class_type": "RandomNoise",
+  "inputs": {
+   "noise_seed": 69
+  },
+  "_meta": {
+   "title": "BUILDER INPUT - Pass 1 Seed"
+  }
+ },
+ "123": {
+  "class_type": "KSamplerSelect",
+  "inputs": {
+   "sampler_name": "res_multistep"
+  },
+  "_meta": {
+   "title": "Pass 1 Sampler"
+  }
+ },
+ "124": {
+  "class_type": "BasicScheduler",
+  "inputs": {
+   "model": [
+    "20",
+    0
+   ],
+   "scheduler": "simple",
+   "steps": 20,
+   "denoise": 1.0
+  },
+  "_meta": {
+   "title": "PASS 1 - Full Denoise Scheduler"
+  }
+ },
+ "126": {
+  "class_type": "BasicGuider",
+  "inputs": {
+   "model": [
+    "20",
+    0
+   ],
+   "conditioning": [
+    "136",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "PASS 1 - Basic Guider"
+  }
+ },
+ "125": {
+  "class_type": "SamplerCustomAdvanced",
+  "inputs": {
+   "noise": [
+    "129",
+    0
+   ],
+   "guider": [
+    "126",
+    0
+   ],
+   "sampler": [
+    "123",
+    0
+   ],
+   "sigmas": [
+    "124",
+    0
+   ],
+   "latent_image": [
+    "136",
+    1
+   ]
+  },
+  "_meta": {
+   "title": "PASS 1 - Low Resolution Generation"
+  }
+ },
+ "181": {
+  "class_type": "MiniMaxH3AVLatentSeparateT8",
+  "inputs": {
+   "av_latent": [
+    "125",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "PASS 1 OUTPUT - Separate Video and Audio Latents"
+  }
+ },
+ "182": {
+  "class_type": "VRGDG_MiniMaxH3LearnedLatentUpscale",
+  "inputs": {
+   "scale": [
+    "185",
+    0
+   ],
+   "latent": [
+    "181",
+    0
+   ],
+   "upscale_model": [
+    "188",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "LEARNED UPSCALE - MiniMax H3"
+  }
+ },
+ "189": {
+  "class_type": "VRGDG_MiniMaxH3ReplaceUpscaledVideoLatent",
+  "inputs": {
+   "original_av_latent": [
+    "125",
+    0
+   ],
+   "upscaled_video_latent": [
+    "182",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "PASS 2 - Restore Upscaled Video into Locked AV Latent"
+  }
+ },
+ "211": {
+  "class_type": "RandomNoise",
+  "inputs": {
+   "noise_seed": 69
+  },
+  "_meta": {
+   "title": "BUILDER INPUT - Pass 2 Seed"
+  }
+ },
+ "210": {
+  "class_type": "KSamplerSelect",
+  "inputs": {
+   "sampler_name": "res_multistep"
+  },
+  "_meta": {
+   "title": "BUILDER INPUT - Pass 2 Sampler"
+  }
+ },
+ "190": {
+  "class_type": "PrimitiveInt",
+  "inputs": {
+   "value": 2
+  },
+  "_meta": {
+   "title": "BUILDER INPUT - Refinement Schedule Steps"
+  }
+ },
+ "191": {
+  "class_type": "PrimitiveFloat",
+  "inputs": {
+   "value": 0.2
+  },
+  "_meta": {
+   "title": "BUILDER INPUT - Refinement Denoise"
+  }
+ },
+ "192": {
+  "class_type": "BasicScheduler",
+  "inputs": {
+   "model": [
+    "207",
+    0
+   ],
+   "scheduler": "simple",
+   "steps": [
+    "190",
+    0
+   ],
+   "denoise": [
+    "191",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "PASS 2 - Adjustable Refinement Scheduler"
+  }
+ },
+ "193": {
+  "class_type": "BasicGuider",
+  "inputs": {
+   "model": [
+    "207",
+    0
+   ],
+   "conditioning": [
+    "136",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "PASS 2 - Basic Guider"
+  }
+ },
+ "194": {
+  "class_type": "SamplerCustomAdvanced",
+  "inputs": {
+   "noise": [
+    "211",
+    0
+   ],
+   "guider": [
+    "193",
+    0
+   ],
+   "sampler": [
+    "210",
+    0
+   ],
+   "sigmas": [
+    "192",
+    0
+   ],
+   "latent_image": [
+    "189",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "PASS 2 - High Resolution Refinement"
+  }
+ },
+ "122": {
+  "class_type": "VAEDecode",
+  "inputs": {
+   "samples": [
+    "194",
+    0
+   ],
+   "vae": [
+    "119",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "VAE Decode - Two-Pass Refined Upscaled Latent"
+  }
+ },
+ "183": {
+  "class_type": "ImageResizeKJv2",
+  "inputs": {
+   "image": [
+    "122",
+    0
+   ],
+   "width": [
+    "115",
+    0
+   ],
+   "height": [
+    "184",
+    0
+   ],
+   "upscale_method": "nvidia_rtx_vsr",
+   "keep_proportion": "crop",
+   "pad_color": "0, 0, 0",
+   "crop_position": "center",
+   "divisible_by": 0,
+   "device": "cpu"
+  },
+  "_meta": {
+   "title": "Final Center Crop - Exact Requested Resolution"
+  }
+ },
+ "19": {
+  "class_type": "LTXVAudioVAEDecode",
+  "inputs": {
+   "samples": [
+    "125",
+    0
+   ],
+   "audio_vae": [
+    "120",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "PASS 1 - Decode MiniMax H3 native audio"
+  }
+ },
+ "142": {
+  "class_type": "VHS_VideoCombine",
+  "inputs": {
+   "images": [
+    "183",
+    0
+   ],
+   "audio": [
+    "19",
+    0
+   ],
+   "frame_rate": 24,
+   "loop_count": 0,
+   "filename_prefix": "MiniMaxH3Ref2VaMoE_2Pass",
+   "format": "video/h264-mp4",
+   "pix_fmt": "yuv420p",
+   "crf": 19,
+   "save_metadata": true,
+   "trim_to_audio": false,
+   "pingpong": false,
+   "save_output": true
+  },
+  "_meta": {
+   "title": "BUILDER OUTPUT - Two-Pass REF2VA MoE Video"
+  }
+ }
+}

@@ -516,3 +516,21 @@ def _ensure_workflow_runner_routes():
         return web.json_response({"ok": True, **result})
 
     _VRGDG_WORKFLOW_RUNNER_ROUTES_REGISTERED = True
+
+    # Opt-in experimental INT8 MoE profile. Registered separately so it can be
+    # inspected on its own and stays out of the production w6a8 paths above.
+    try:
+        from .minimax_int8_moe_routes import _ensure_h3_moe_routes
+
+        _ensure_h3_moe_routes()
+    except Exception as exc:  # pragma: no cover - never block production routes
+        print(f"[VRGDG] INT8 MoE experiment routes were not registered: {exc}")
+
+    # Opt-in experimental REF2VA MoE profile (reference images, no Turbo LoRA).
+    # Separate from the FL2V INT8 MoE routes so neither can shadow the other.
+    try:
+        from .minimax_ref2va_moe_routes import _ensure_h3_ref2va_moe_routes
+
+        _ensure_h3_ref2va_moe_routes()
+    except Exception as exc:  # pragma: no cover - never block production routes
+        print(f"[VRGDG] REF2VA MoE experiment routes were not registered: {exc}")

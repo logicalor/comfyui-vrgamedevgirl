@@ -1,5 +1,6 @@
 """MiniMax prompts for agents: the LLM writes shots, the builder format is applied, prompts are saved on the scenes."""
 
+import copy
 import importlib
 import json
 import os
@@ -18,7 +19,36 @@ pkg_name = ROOT.name
 errors = importlib.import_module(f"{pkg_name}.agent_api.errors")
 mm = importlib.import_module(f"{pkg_name}.agent_api.orchestrator.minimax_prompt_orchestrator")
 timing = importlib.import_module(f"{pkg_name}.agent_api.orchestrator.lyrics_orchestrator")
+scene_plan_snapshot = importlib.import_module(f"{pkg_name}.builder.scene_plan_snapshot")
 from test_agent_api_references_llm import Base  # noqa: E402
+
+
+def approved_scene_one_source():
+    return {
+        "schema_version": 1,
+        "approval": {
+            "revision": "approval-1", "srt_hash": "srt-1", "cue_count": 2,
+            "default_stem_id": "lead", "line_sources": {}, "word_snapshot_sha256": "words-1",
+        },
+        "audio": {"content_sha256": "audio-1", "duration_us": 9_636_000, "sample_rate": 44100},
+        "cues": [
+            {"source_cue_id": "c0001", "start_us": 3_774_000, "end_us": 4_838_000,
+             "text": "At the beginning", "words": [
+                 {"source_word_id": "c0001:w0001", "start_us": 3_820_000, "end_us": 3_940_000, "text": "At"},
+                 {"source_word_id": "c0001:w0002", "start_us": 3_940_000, "end_us": 4_040_000, "text": "the"},
+                 {"source_word_id": "c0001:w0003", "start_us": 4_040_000, "end_us": 4_340_000, "text": "beginning"},
+             ]},
+            {"source_cue_id": "c0002", "start_us": 8_161_000, "end_us": 9_448_000,
+             "text": "there was a number.", "words": [
+                 {"source_word_id": "c0002:w0001", "start_us": 8_161_000, "end_us": 8_261_000, "text": "there"},
+                 {"source_word_id": "c0002:w0002", "start_us": 8_261_000, "end_us": 8_421_000, "text": "was"},
+                 {"source_word_id": "c0002:w0003", "start_us": 8_421_000, "end_us": 8_581_000, "text": "a"},
+                 {"source_word_id": "c0002:w0004", "start_us": 8_581_000, "end_us": 8_981_000, "text": "number."},
+             ]},
+        ],
+        "validation": {"cues_sorted": True, "cues_within_audio": True, "cues_non_overlapping": True,
+                       "word_payloads_consistent": True},
+    }
 
 
 def setUpModule():
@@ -50,6 +80,26 @@ class MiniMaxPromptTests(Base):
 
         with patch.object(mm.vid_gen, "_generate_builder_t2v_prompt", fake):
             return mm.create_minimax_prompts("Song", params or {"limit": 2}, **options), calls
+
+    def approved_scene_and_plan(self, source):
+        scene = self.read_session()["segments"][0]
+        scene.update({
+            "start": 0, "end": 9.636, "lyric_text": "At the beginning there was a number",
+            "lyric_singers": ["Darrel"], "lyric_performance_mode": "cue_map",
+            "lyric_cue_map": [{"type": "vocal", "text": "At the beginning there was a number", "start": None, "end": None}],
+            "scene_plan": {
+                "source_snapshot_hash": scene_plan_snapshot.source_snapshot_hash(source),
+                "source_fragments": [
+                    {"source_cue_id": "c0001", "start_us": 3_774_000, "end_us": 4_838_000,
+                     "text": "At the beginning", "source_word_ids": ["c0001:w0001", "c0001:w0002", "c0001:w0003"]},
+                    {"source_cue_id": "c0002", "start_us": 8_161_000, "end_us": 9_448_000,
+                     "text": "there was a number.",
+                     "source_word_ids": ["c0002:w0001", "c0002:w0002", "c0002:w0003", "c0002:w0004"]},
+                ],
+            },
+        })
+        plan = {"exact_duration_seconds": 9.636, "cut_times_seconds": [1.927, 3.62, 5.782, 7.709]}
+        return scene, plan
 
     def test_multishot_prompt_waits_for_whisper_and_saves_shot_lyrics(self):
         session = self.read_session()
@@ -118,6 +168,55 @@ class MiniMaxPromptTests(Base):
         self.assertEqual([cue["start"] for cue in cues], [0, 3.5, 6])
         self.assertEqual([cue["text"] for cue in cues], ["Opening First", "last", ""])
         self.assertEqual(cues[-1]["type"], "instrumental")
+
+    def test_short_gap_cut_moves_before_word_without_clamping_the_onset(self):
+        payload = {"segments": [{"words": [
+            {"text": "At", "start": 3.72, "end": 3.82}, {"text": "the", "start": 3.82, "end": 4.02},
+            {"text": "beginning", "start": 4.02, "end": 4.48}, {"text": "there", "start": 7.44, "end": 8.14},
+            {"text": "was", "start": 8.16, "end": 8.42}, {"text": "a", "start": 8.42, "end": 8.58},
+            {"text": "number", "start": 8.58, "end": 8.86},
+        ]}]}
+        plan = {"exact_duration_seconds": 9.636, "cut_times_seconds": [1.927, 3.62, 5.782, 7.709]}
+        cues = mm.sp.shot_aligned_singer_cues(payload, plan, {"id": "darrel", "name": "Darrel"})
+        self.assertEqual(cues[-1]["start"], 7.36)
+        self.assertEqual(cues[-1]["vocal_start"], 7.44)
+        self.assertEqual(cues[-1]["vocal_end"], 8.86)
+        self.assertEqual(cues[-2]["type"], "instrumental")
+
+    def test_impossible_cut_is_rejected_instead_of_clipping_a_sustained_word(self):
+        payload = {"segments": [{"words": [{"text": "held", "start": 0, "end": 3}]}]}
+        with self.assertRaisesRegex(ValueError, "cuts through a sung word"):
+            mm.sp.shot_aligned_singer_cues(payload, {"exact_duration_seconds": 4, "cut_times_seconds": [1.2]}, {})
+
+    def test_approved_words_prevent_transcription_and_preserve_exact_timing(self):
+        source = approved_scene_one_source()
+        before = copy.deepcopy(source)
+        scene, plan = self.approved_scene_and_plan(source)
+        with patch.object(timing.scene_plan_store, "load_planned_source", return_value=source), \
+                patch.object(timing, "_prepare_scene_audio_clip") as prepare, \
+                patch.object(timing, "get_comfy_client") as client:
+            fields = timing.time_scene_singer_cues(self.read_session(), self.folder, scene, 0, plan)
+        prepare.assert_not_called()
+        client.assert_not_called()
+        self.assertEqual(len(fields["lyric_cue_map"]), 5)
+        self.assertEqual(fields["lyric_cue_map"][-1]["start"], 7.709)
+        self.assertEqual(fields["lyric_cue_map"][-1]["vocal_start"], 8.161)
+        self.assertEqual(fields["lyric_cue_map"][-1]["vocal_end"], 8.981)
+        self.assertEqual(fields["lyric_cue_map"][-1]["text"], "there was a number.")
+        self.assertEqual(source, before)
+
+    def test_stale_approved_source_does_not_fall_back_to_scene_mix(self):
+        source = approved_scene_one_source()
+        scene, plan = self.approved_scene_and_plan(source)
+        with patch.object(
+            timing.scene_plan_store,
+            "load_planned_source",
+            side_effect=scene_plan_snapshot.ScenePlanError("APPROVAL_STALE", "approval is stale"),
+        ), patch.object(timing, "_prepare_scene_audio_clip") as prepare, patch.object(timing, "get_comfy_client") as client:
+            with self.assertRaisesRegex(Exception, "APPROVAL_STALE"):
+                timing.time_scene_singer_cues(self.read_session(), self.folder, scene, 0, plan)
+        prepare.assert_not_called()
+        client.assert_not_called()
 
     def test_missing_audio_stops_multishot_prompt_before_the_llm(self):
         session = self.read_session()
