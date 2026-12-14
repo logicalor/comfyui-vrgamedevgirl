@@ -331,7 +331,14 @@ export function snapCutsToVocalGaps(cuts = [], words = [], duration = 0, { minSh
     const next = index + 1 < sorted.length ? sorted[index + 1] : Number(duration) || cut + minShot;
     let best = cut;
     if (splitsWord(cut)) {
-      const options = gaps.filter((time) => Math.abs(time - cut) <= maxShift && time - previous >= minShot && next - time >= minShot && !splitsWord(time));
+      const viable = (time) => Math.abs(time - cut) <= maxShift && time - previous >= minShot
+        && next - time >= minShot && !splitsWord(time);
+      let options = gaps.filter(viable);
+      // Keep the established gap-midpoint choice whenever it works. If a short inter-word gap makes
+      // every midpoint unsafe, try the actual word edges before leaving a cut inside the sung word.
+      if (!options.length) {
+        options = timed.flatMap((word) => [word.start - 0.08, word.end]).filter(viable);
+      }
       if (options.length) best = options.reduce((a, b) => (Math.abs(b - cut) < Math.abs(a - cut) ? b : a));
     }
     if (best > previous + 0.001) placed.push(Number(best.toFixed(3)));
@@ -520,6 +527,90 @@ export function rebuildSpeakerCueMapFromTimestampedSegments(segment, currentCues
     if (!Number.isFinite(Number(last.end)) || Number(last.end) <= Number(last.start)) last.end = sceneDuration || null;
   }
   return normalizeMiniMaxSpeakerAssignments(rebuilt).filter((cue) => cue.type === "instrumental" || cue.text);
+}
+
+function approvedTimingComparableText(value) {
+  return flattenLyricForPrompt(value).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+function approvedTimingError(code, message) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+}
+
+// Convert the validated planner SourceSnapshot to the timestamped shape used by shot alignment.
+// Absolute approved times are only made scene-relative in memory; no cue or word is retimed here.
+export function approvedTimingPayloadForSegment(snapshot = {}, segment = {}) {
+  const sceneDuration = Math.max(0, Number(timelineSegmentDuration(segment) || 0));
+  if (!sceneDuration) return null;
+  const sceneStartUs = Math.round(Math.max(0, Number(segment?.start) || 0) * 1_000_000);
+  const sceneEndUs = sceneStartUs + Math.round(sceneDuration * 1_000_000);
+  const cues = Array.isArray(snapshot?.cues) ? snapshot.cues : [];
+  const cueById = new Map(cues.map((cue) => [String(cue?.source_cue_id || ""), cue]));
+  const wordById = new Map();
+  cues.forEach((cue) => (Array.isArray(cue?.words) ? cue.words : []).forEach((word) => {
+    wordById.set(String(word?.source_word_id || ""), word);
+  }));
+  const fragments = Array.isArray(segment?.scene_plan?.source_fragments)
+    ? segment.scene_plan.source_fragments : [];
+  let rows;
+  if (fragments.length) {
+    rows = fragments.map((fragment) => {
+      const cueId = String(fragment?.source_cue_id || "");
+      const cue = cueById.get(cueId);
+      if (!cue) {
+        throw approvedTimingError("APPROVED_SOURCE_MISMATCH", `Approved cue ${cueId || "(missing)"} is no longer present. Review the scene plan before auto-timing.`);
+      }
+      const ids = Array.isArray(fragment?.source_word_ids) ? fragment.source_word_ids.map(String) : [];
+      const words = ids.map((id) => wordById.get(id));
+      if (words.some((word) => !word)) {
+        throw approvedTimingError("APPROVED_SOURCE_MISMATCH", `Approved words for ${cueId} no longer match the scene plan. Review the scene plan before auto-timing.`);
+      }
+      return {
+        text: String(fragment?.text || cue?.text || ""),
+        start_us: Number(fragment?.start_us),
+        end_us: Number(fragment?.end_us),
+        words,
+      };
+    });
+  } else {
+    rows = cues.filter((cue) => Number(cue?.start_us) < sceneEndUs && Number(cue?.end_us) > sceneStartUs);
+  }
+  if (!rows.length) return null;
+  const expectedText = approvedTimingComparableText(segment?.lyric_text);
+  const approvedText = approvedTimingComparableText(rows.map((row) => row.text).join(" "));
+  // Edited lyrics are not the approved lyrics. Only the existing scene-audio transcription can
+  // time different text; never borrow words from a non-matching approved cue.
+  if (!expectedText || expectedText !== approvedText) return null;
+  // A cue without words cannot supply exact shot timing. Fall back as a whole scene rather than
+  // mixing approved cue times with a different transcription's word times.
+  if (rows.some((row) => !Array.isArray(row.words) || !row.words.length)) return null;
+  const relative = (value) => Math.round(((Number(value) - sceneStartUs) / 1_000_000) * 1_000_000) / 1_000_000;
+  for (const row of rows) {
+    if (row.start_us < sceneStartUs || row.end_us > sceneEndUs) {
+      throw approvedTimingError("APPROVED_SCENE_BOUNDARY", "An approved lyric cue crosses this scene boundary. Review the scene boundary instead of clipping the approved cue.");
+    }
+    for (const word of row.words) {
+      if (word.start_us < sceneStartUs || word.end_us > sceneEndUs) {
+        throw approvedTimingError("APPROVED_SCENE_WORD_BOUNDARY", `The approved word "${word.text || ""}" crosses this scene boundary. Review the scene boundary instead of clipping the word.`);
+      }
+    }
+  }
+  return {
+    duration: sceneDuration,
+    segments: rows.map((row) => ({
+      type: "vocal",
+      text: String(row.text || ""),
+      start: relative(row.start_us),
+      end: relative(row.end_us),
+      words: row.words.map((word) => ({
+        text: String(word.text || ""),
+        start: relative(word.start_us),
+        end: relative(word.end_us),
+      })),
+    })),
+  };
 }
 
 export function createLyricCues({
@@ -806,6 +897,10 @@ export function createLyricCues({
       .map(Number)
       .filter((time) => Number.isFinite(time) && time > 0.001 && time < sceneDuration - 0.001)
       .sort((a, b) => a - b), words, sceneDuration);
+    const crossing = cuts.find((cut) => words.some((word) => Number(word.start) < cut && cut < Number(word.end)));
+    if (crossing !== undefined) {
+      throw new Error(`A shot boundary at ${crossing.toFixed(3)}s cuts through a sung word and no legal nearby gap exists. Change the cut frequency or shot boundaries before auto-timing.`);
+    }
     const boundaries = [0, ...cuts, sceneDuration];
     const cues = [];
     for (let index = 0; index < boundaries.length - 1; index += 1) {
@@ -819,6 +914,11 @@ export function createLyricCues({
         cues.push({ type: "instrumental", text: "", action_note: "", singer_id: "", singer_name: "", start: shotStart, end: shotEnd, vocal_start: null, vocal_end: null });
         continue;
       }
+      const firstWord = shotWords[0];
+      const lastWord = shotWords[shotWords.length - 1];
+      if (Number(firstWord.start) < shotStart || Number(lastWord.end) > shotEnd) {
+        throw new Error(`A sung word crosses the ${shotStart.toFixed(3)}s-${shotEnd.toFixed(3)}s shot boundary. Change the shot boundaries instead of clipping the word.`);
+      }
       cues.push({
         type: "vocal",
         text: flattenLyricForPrompt(shotWords.map((word) => word.text).join(" ")),
@@ -827,8 +927,8 @@ export function createLyricCues({
         singer_name: String(performer?.name || "").trim(),
         start: shotStart,
         end: shotEnd,
-        vocal_start: Math.max(shotStart, Number(shotWords[0].start)),
-        vocal_end: Math.min(shotEnd, Number(shotWords[shotWords.length - 1].end)),
+        vocal_start: Number(firstWord.start),
+        vocal_end: Number(lastWord.end),
       });
     }
     return cues;

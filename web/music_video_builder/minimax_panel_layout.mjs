@@ -781,11 +781,13 @@ export function buildMiniMaxPanel({
   miniMaxAutoTimeBeforePrompt.wrapper.style.cssText += "border:1px solid #155e75;border-radius:7px;background:#07111f;padding:10px;";
   miniMaxAutoTimeBeforePrompt.input.title = "Multi-shot singing scenes are timed automatically. Enable this to also time single-shot singing scenes before writing prompts.";
   const miniMaxAutoTimeAllScenesButton = makeButton("Auto Time All Scenes", "primary");
+  const miniMaxRefreshApprovedTimingsButton = makeButton("Refresh Approved Timings", "primary");
+  miniMaxRefreshApprovedTimingsButton.title = "Review and apply cue maps from approved vocal-stem words without rendering.";
   miniMaxAutoTimeAllScenesButton.title = "Run Stable-ts lyric timing for every eligible singing scene now, so the cue timing can be reviewed before prompts are created.";
   const miniMaxAutoTimeBeforePromptNote = document.createElement("div");
   miniMaxAutoTimeBeforePromptNote.textContent = "Multi-shot singing scenes automatically wait for Stable-ts lyric-to-shot timing before prompts are written. Complete existing cue timings are kept. Enable the checkbox for single-shot scenes too. Auto Time All Scenes fills eligible scenes now for review. Timing requires scene lyrics, a mapped singer, and usable scene/project audio.";
   miniMaxAutoTimeBeforePromptNote.style.cssText = "font-size:11px;color:#94a3b8;line-height:1.45;margin:-3px 4px 2px;";
-  miniMaxSpeakerAssignmentPanel.append(miniMaxSpeakerAssignmentNote, miniMaxAutoTimeBeforePrompt.wrapper, miniMaxAutoTimeAllScenesButton, miniMaxAutoTimeBeforePromptNote, miniMaxSpeakerAssignmentList, miniMaxAddSpeakerCueButton);
+  miniMaxSpeakerAssignmentPanel.append(miniMaxSpeakerAssignmentNote, miniMaxAutoTimeBeforePrompt.wrapper, miniMaxAutoTimeAllScenesButton, miniMaxRefreshApprovedTimingsButton, miniMaxAutoTimeBeforePromptNote, miniMaxSpeakerAssignmentList, miniMaxAddSpeakerCueButton);
   const miniMaxAudioNote = document.createElement("div");
   miniMaxAudioNote.style.cssText = "font-size:11px;color:#a1a1aa;line-height:1.4;";
   const useSceneMiniMaxH3Settings = makeCheckbox("Lock MiniMax mode, models, and video settings for this scene", false);
@@ -862,6 +864,7 @@ export function buildMiniMaxPanel({
     advancedTwoPassControls, miniMaxAccelerationControls, miniMaxAddSpeakerCueButton,
     miniMaxAdvancedLatentUpscalerPicker, miniMaxAdvancedSettings, miniMaxAdvancedVramPreset, miniMaxAspectRatio, miniMaxAudioMode,
     miniMaxAudioNote, miniMaxAudioVaePicker, miniMaxAutoTimeAllScenesButton, miniMaxAutoTimeBeforePrompt,
+    miniMaxRefreshApprovedTimingsButton,
     miniMaxClipPicker, miniMaxContinuityMode, miniMaxContinuityNote, miniMaxContinuitySection, miniMaxContinuityPromptFromLastFrame,
     miniMaxCooldownFrames, miniMaxCreatePromptButton, miniMaxDenoise, miniMaxDiffusionModelPicker, miniMaxEnhancePromptButton,
     miniMaxEasyCacheBypass, miniMaxEasyCacheEndPercent, miniMaxEasyCacheReuseThreshold,

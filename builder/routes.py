@@ -42,10 +42,13 @@ from .scene_audio_settings import require_speaking
 from .audio import _convert_audio_to_wav, _create_silent_audio, _default_audio_srt_paths, _estimate_beats_from_audio, _find_latest_capcut_beats, _load_srt_segments, _prepare_scene_audio_mix, _read_audio_peaks, _save_project_audio, _save_project_srt, _save_scene_audio, _save_single_scene_srt, _trim_scene_audio
 from .audio_stems import delete_scene_stems, list_scene_stems, render_masked_mix, scene_state, scene_states, separate_scene_stems
 from .timing_stems import (
-    apply_approved_timing, apply_refine_result, approve_timing, commit_approved_srt, import_timing_stem,
-    prepare_refine_crop, preview_apply, record_timing_error, save_review, save_timing_result, timing_stems_state,
-    whisperx_refine_candidate,
+    TimingReviewError, TimingStemMediaError, apply_approved_timing, apply_refine_result, approve_timing,
+    clear_timing_stems, commit_approved_srt, delete_review_crop, import_timing_stem, prepare_refine_crop,
+    preview_apply, record_timing_error, review_crop_audio_path, review_crop_peaks, save_review,
+    save_timing_lines, save_timing_result, stablets_refine_candidate, stem_source_audio_path,
+    stem_source_peaks, timing_stems_state, whisperx_refine_candidate,
 )
+from .approved_timing_state import get_approved_timing_state
 from .media import _archive_scene_image, _delete_project_media, _extract_video_final_frame_as_scene_image, _import_reference_locations_from_project, _import_reference_subjects_from_project, _restore_scene_video, _save_flux_reference_image, _save_scene_image, _scan_builder_scene_videos
 from .project import _copy_latest_prompt_creator_outputs, _copy_prompt_creator_outputs_from_source, _default_context_paths, _delete_builder_project, _import_builder_project_zip, _list_builder_projects, _load_builder_session, _load_editable_text_file, _load_model_defaults, _load_prompt_json, _new_builder_project, _prepare_builder_project_export, _project_prompt_creator_paths, _renumber_scene_assets_after_insert, _renumber_scene_assets_after_removal, _save_builder_project_as, _save_builder_render_log, _save_builder_session, _save_editable_text_file, _save_global_llm_settings
 from ..llm.builder_instructions import _get_builder_instruction, _list_builder_instruction_presets, _load_builder_instruction_preset, _reset_builder_instruction, _save_builder_instruction, _save_builder_instruction_preset
@@ -452,6 +455,24 @@ def _ensure_music_builder_routes():
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
         return web.json_response(result)
 
+    @server_instance.routes.post("/vrgdg/music_builder/timing_stems/planner/state")
+    async def vrgdg_music_builder_approved_timing_state(request):
+        try:
+            payload = await request.json()
+            result = await asyncio.to_thread(get_approved_timing_state, payload)
+            return web.json_response(result)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    @server_instance.routes.post("/vrgdg/music_builder/timing_stems/clear")
+    async def vrgdg_music_builder_timing_stems_clear(request):
+        try:
+            payload = await request.json()
+            result = await asyncio.to_thread(clear_timing_stems, payload)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        return web.json_response(result)
+
     @server_instance.routes.post("/vrgdg/music_builder/timing_stems/import")
     async def vrgdg_music_builder_timing_stems_import(request):
         try:
@@ -488,6 +509,15 @@ def _ensure_music_builder_routes():
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
         return web.json_response(result)
 
+    @server_instance.routes.post("/vrgdg/music_builder/timing_stems/save_lines")
+    async def vrgdg_music_builder_timing_stems_save_lines(request):
+        try:
+            payload = await request.json()
+            result = await asyncio.to_thread(save_timing_lines, payload)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        return web.json_response(result)
+
     # Local two-pass refinement of one saved lyric line on a padded crop of the stem audio.
     @server_instance.routes.post("/vrgdg/music_builder/timing_stems/refine_prepare")
     async def vrgdg_music_builder_timing_stems_refine_prepare(request):
@@ -507,6 +537,15 @@ def _ensure_music_builder_routes():
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
         return web.json_response(result)
 
+    @server_instance.routes.post("/vrgdg/music_builder/timing_stems/refine_stablets_candidate")
+    async def vrgdg_music_builder_timing_stems_refine_stablets_candidate(request):
+        try:
+            payload = await request.json()
+            result = await asyncio.to_thread(stablets_refine_candidate, payload)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        return web.json_response(result)
+
     # Optional WhisperX alignment of one saved line on its prepared crop. Returns review candidates only;
     # nothing is written until the person accepts one through refine_apply.
     @server_instance.routes.post("/vrgdg/music_builder/timing_stems/refine_whisperx")
@@ -514,6 +553,71 @@ def _ensure_music_builder_routes():
         try:
             payload = await request.json()
             result = await asyncio.to_thread(whisperx_refine_candidate, payload)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        return web.json_response(result)
+
+    @server_instance.routes.get("/vrgdg/music_builder/timing_stems/review_audio")
+    async def vrgdg_music_builder_timing_stems_review_audio(request):
+        try:
+            payload = {
+                "project_folder": request.query.get("project_folder", ""),
+                "stem_id": request.query.get("stem_id", ""),
+                "line": request.query.get("line", ""),
+                "crop_token": request.query.get("crop_token", ""),
+                "crop_sha256": request.query.get("crop_sha256", ""),
+            }
+            crop_path = await asyncio.to_thread(review_crop_audio_path, payload)
+        except TimingReviewError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=exc.status)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        return web.FileResponse(crop_path)
+
+    @server_instance.routes.post("/vrgdg/music_builder/timing_stems/review_peaks")
+    async def vrgdg_music_builder_timing_stems_review_peaks(request):
+        try:
+            payload = await request.json()
+            result = await asyncio.to_thread(review_crop_peaks, payload)
+        except TimingReviewError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=exc.status)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        return web.json_response(result)
+
+    @server_instance.routes.get("/vrgdg/music_builder/timing_stems/stem_audio")
+    async def vrgdg_music_builder_timing_stems_stem_audio(request):
+        try:
+            payload = {
+                "project_folder": request.query.get("project_folder", ""),
+                "stem_id": request.query.get("stem_id", ""),
+                "source_hash": request.query.get("source_hash", ""),
+            }
+            audio_path = await asyncio.to_thread(stem_source_audio_path, payload)
+        except TimingStemMediaError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=exc.status)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        return web.FileResponse(audio_path)
+
+    @server_instance.routes.post("/vrgdg/music_builder/timing_stems/stem_peaks")
+    async def vrgdg_music_builder_timing_stems_stem_peaks(request):
+        try:
+            payload = await request.json()
+            result = await asyncio.to_thread(stem_source_peaks, payload)
+        except TimingStemMediaError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=exc.status)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        return web.json_response(result)
+
+    @server_instance.routes.post("/vrgdg/music_builder/timing_stems/review_crop/delete")
+    async def vrgdg_music_builder_timing_stems_review_crop_delete(request):
+        try:
+            payload = await request.json()
+            result = await asyncio.to_thread(delete_review_crop, payload)
+        except TimingReviewError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=exc.status)
         except Exception as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
         return web.json_response(result)

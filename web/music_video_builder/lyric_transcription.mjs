@@ -1,6 +1,8 @@
+import { applyApprovedTimingRefreshPlan as applyApprovedTimingRefreshPlanOperation, buildApprovedTimingRefreshPlan, showApprovedTimingRefreshDialog } from "./approved_timing_batch.mjs";
 import { postJson, queueWorkflowPrompt, waitForText } from "./comfy_api.mjs";
 import { llmText, makeButton, makeCheckbox, makeField, makeInput, makeSelect, normalizeVideoType, toast } from "./controls.mjs";
 import {
+  approvedTimingPayloadForSegment,
   assertNoBundledReferenceLyrics,
   cleanTimestampedLyricText,
   createSegmentsFromBeatSrt,
@@ -313,6 +315,24 @@ export function mergeTimestampedLyricText(a, b, instrumentalText = "[instrumenta
 }
 
 export const DEFAULT_SCENE_VARIANCE_SECONDS = 2;
+
+// The shared Timing Stems duration values. The Transcribe Lyrics modal is their only editor; the
+// planner shows them read-only. Older sessions without the object open on 1 / 8 / 2 seconds.
+export function timestampedSceneLengthSettings(value) {
+  const saved = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const number = (key, fallback) => {
+    const parsed = Number(saved[key]);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  };
+  const minSeconds = Math.max(0.1, number("minSeconds", 1));
+  const targetSeconds = Math.max(minSeconds, number("targetSeconds", 8));
+  const varianceSeconds = Math.max(0, number("varianceSeconds", DEFAULT_SCENE_VARIANCE_SECONDS));
+  return {
+    minSeconds: Math.round(minSeconds * 1000) / 1000,
+    targetSeconds: Math.round(targetSeconds * 1000) / 1000,
+    varianceSeconds: Math.round(varianceSeconds * 1000) / 1000,
+  };
+}
 
 // Seconds a scene may run past the maximum before it is cut ("Scene variance").
 export function timestampedSceneVarianceSeconds(options = {}, payload = {}) {
@@ -632,8 +652,10 @@ export function createLyricTranscription({
   applyLyricMapperToSegments, audio, audioInput, autoSaveSessionQuiet, buildShotAlignedSingerCueMap,
   createProgressWindow, currentProjectAudioPath, currentVideoMode, ensureAutoTimedSingerCuesBeforePrompt,
   ensureSegmentRuntimeFields, flfTransitionLoraActive, formatLyricSegmentText, logicalSubjectIdsForScene,
-  miniMaxAutoTimeAllScenesButton, normalizeLyricCueMapForSegment, pauseAllAudio,
+  miniMaxAutoTimeAllScenesButton, miniMaxH3ModeForSegment, miniMaxRefreshApprovedTimingsButton,
+  normalizeLyricCueMapForSegment, pauseAllAudio,
   previousAutoChainSourceSegment, projectInput, projectPromptsPath, pushHistory, render,
+  runMiniMaxH3PromptGeneration,
   renderMiniMaxSpeakerAssignmentPanel, saveSession, sceneDisplayName, sceneSlotNumber, segmentIndexInfo,
   segmentMappedLocationReference, segmentMappedLocationText, selectedPerformerSubjectsForSegment,
   startSilentTimelinePlayback, state, syncInspector, syncLyricMapperFromSegments, syncLyricNoteControls, updateAudioScrubbers,
@@ -693,6 +715,136 @@ export function createLyricTranscription({
     } finally {
       miniMaxAutoTimeAllScenesButton.disabled = false;
       miniMaxAutoTimeAllScenesButton.textContent = originalLabel;
+    }
+  }
+
+  function currentApprovedTimingRefreshPlan(source, sourceSnapshotHash) {
+    return buildApprovedTimingRefreshPlan({
+      segments: Array.isArray(state.segments) ? state.segments : [],
+      source,
+      sourceSnapshotHash,
+      normalizeVideoType,
+      isInstrumentalLyricText,
+      flattenLyricForPrompt,
+      approvedTimingPayloadForSegment,
+      buildShotAlignedSingerCueMap,
+      normalizeLyricCueMapForSegment,
+      selectedPerformerSubjectsForSegment,
+      sceneDisplayName,
+      segmentIndexInfo,
+      videoType: state.videoType,
+    });
+  }
+
+  async function applyRefreshedTimingSelection(plan, selectedIds) {
+    return applyApprovedTimingRefreshPlanOperation({
+      plan,
+      selectedIds,
+      normalizeLyricCueMapForSegment,
+      pushHistory,
+      renderMiniMaxSpeakerAssignmentPanel,
+      syncInspector,
+      render,
+      saveSession: async () => {
+        const result = await saveSession({ quiet: true, throwOnError: true });
+        if (!result || result.stale) throw new Error("The refreshed cue maps could not be saved. Every scene was restored to its preview state.");
+      },
+    });
+  }
+
+  async function regenerateRefreshedScenePrompts(changedIds) {
+    const wanted = new Set((changedIds || []).map(String));
+    const scenes = (Array.isArray(state.segments) ? state.segments : []).filter((segment) => wanted.has(String(segment?.id || "")));
+    if (!scenes.length) return { created: 0, failed: 0, failures: [] };
+    const projectFolder = activeProjectFolderForSave();
+    if (!projectFolder) throw new Error("Create or load a project before regenerating prompts.");
+    const progress = createProgressWindow("Regenerate Prompts for Changed Scenes");
+    const backups = [];
+    const failures = [];
+    let created = 0;
+    let attempted = false;
+    let historySaved = false;
+    try {
+      for (let index = 0; index < scenes.length; index += 1) {
+        const segment = scenes[index];
+        attempted = true;
+        const label = sceneDisplayName(segment, segmentIndexInfo(segment).index);
+        progress.set(`Regenerating ${index + 1}/${scenes.length}: ${label}\nCue timing is locked to the approved refresh.`, Math.round(index / scenes.length * 88) + 5);
+        try {
+          const data = await runMiniMaxH3PromptGeneration(segment, miniMaxH3ModeForSegment(segment), {
+            projectFolder,
+            skipAutoTiming: true,
+            unloadAfter: false,
+          });
+          const prompt = String(data.prompt || "").trim();
+          if (!prompt) throw new Error("The LLM returned an empty prompt.");
+          if (!historySaved) {
+            pushHistory();
+            historySaved = true;
+          }
+          backups.push({ segment, prompt: segment.minimax_h3_prompt, origin: segment.minimax_h3_prompt_origin });
+          segment.minimax_h3_prompt = prompt;
+          segment.minimax_h3_prompt_origin = "gemma";
+          created += 1;
+        } catch (error) {
+          failures.push(`${label}: ${String(error?.message || error)}`);
+        }
+      }
+      if (created) {
+        syncInspector();
+        render();
+        const saved = await saveSession({ quiet: true, throwOnError: true });
+        if (!saved || saved.stale) throw new Error("Prompt changes could not be saved; all prompt edits from this batch were restored.");
+      }
+      progress.set(`Prompt regeneration complete. Created: ${created}. Failed: ${failures.length}. Cue maps were not retimed and no videos were rendered.`, 100);
+      progress.close(1100);
+      return { created, failed: failures.length, failures };
+    } catch (error) {
+      backups.forEach(({ segment, prompt, origin }) => {
+        segment.minimax_h3_prompt = prompt;
+        segment.minimax_h3_prompt_origin = origin;
+      });
+      syncInspector();
+      render();
+      progress.set(`Error:\n${String(error?.message || error)}`, 100);
+      throw error;
+    } finally {
+      if (attempted) await postJson("/vrgdg/music_builder/clear_memory_direct", {}, 120000).catch(() => null);
+    }
+  }
+
+  async function refreshApprovedTimingsForAllScenes() {
+    const button = miniMaxRefreshApprovedTimingsButton;
+    button.disabled = true;
+    const progress = createProgressWindow("Refresh Approved Timings");
+    try {
+      const projectFolder = activeProjectFolderForSave();
+      if (!projectFolder) throw new Error("Create or load a project before refreshing approved timings.");
+      progress.set("Loading the approved vocal-stem snapshot once...", 20);
+      const result = await postJson("/vrgdg/music_builder/timing_stems/planner/state", {
+        project_folder: projectFolder,
+        include_source: true,
+      }, 120000);
+      if (!result.snapshot_ready || !result.source) {
+        const code = String(result.blocking_reason?.code || "APPROVAL_UNAVAILABLE");
+        const reason = String(result.blocking_reason?.error || "No validated approved timing is available.").trim();
+        throw new Error(`${code}: ${reason} No scenes were changed and no transcription was queued.`);
+      }
+      progress.set("Evaluating every scene against the approved words...", 72);
+      const plan = currentApprovedTimingRefreshPlan(result.source, result.source_snapshot_hash);
+      progress.close(0);
+      showApprovedTimingRefreshDialog({
+        plan,
+        onApply: (selectedIds) => applyRefreshedTimingSelection(plan, selectedIds),
+        onRegenerate: (changedIds) => regenerateRefreshedScenePrompts(changedIds),
+        onClose: () => { button.disabled = false; },
+      });
+      return plan;
+    } catch (error) {
+      button.disabled = false;
+      progress.set(`Error:\n${String(error?.message || error)}`, 100);
+      toast(String(error?.message || error), true);
+      return null;
     }
   }
 
@@ -1094,9 +1246,10 @@ export function createLyricTranscription({
       const includeGaps = makeCheckbox("Include instrumental gaps", true);
       const instrumentalText = makeInput("[instrumental]");
       const minGap = makeInput("2.0");
-      const minScene = makeInput("1.0");
-      const maxScene = makeInput("8.0");
-      const sceneVariance = makeInput(String(DEFAULT_SCENE_VARIANCE_SECONDS.toFixed(1)));
+      const savedSceneLengths = timestampedSceneLengthSettings(state?.timingStemSettings?.sceneLengthSettings);
+      const minScene = makeInput(String(savedSceneLengths.minSeconds));
+      const maxScene = makeInput(String(savedSceneLengths.targetSeconds));
+      const sceneVariance = makeInput(String(savedSceneLengths.varianceSeconds));
       const vocalTail = makeInput("0.6");
       const beatUseSrtDurations = makeCheckbox("Use beat/SRT durations", true);
       const beatFixedSceneDuration = makeInput("4");
@@ -1194,6 +1347,15 @@ export function createLyricTranscription({
           lyrics.focus();
           return;
         }
+        const sceneLengthSettings = timestampedSceneLengthSettings({
+          minSeconds: Number(minScene.value || 1.0),
+          targetSeconds: Number(maxScene.value || 8.0),
+          varianceSeconds: Number(sceneVariance.value === "" ? DEFAULT_SCENE_VARIANCE_SECONDS : sceneVariance.value),
+        });
+        state.timingStemSettings = {
+          ...(state.timingStemSettings && typeof state.timingStemSettings === "object" ? state.timingStemSettings : {}),
+          sceneLengthSettings,
+        };
         finish({
           referenceLyrics: lyrics.value || "",
           language: language.value || "english",
@@ -1201,9 +1363,10 @@ export function createLyricTranscription({
           includeInstrumentalGaps: Boolean(includeGaps.input.checked),
           instrumentalText: instrumentalText.value || "[instrumental]",
           minGapSeconds: Number(minGap.value || 2.0),
-          minSceneSeconds: Number(minScene.value || 1.0),
-          maxSceneSeconds: Number(maxScene.value || 8.0),
-          sceneVarianceSeconds: Number(sceneVariance.value === "" ? DEFAULT_SCENE_VARIANCE_SECONDS : sceneVariance.value),
+          minSceneSeconds: sceneLengthSettings.minSeconds,
+          maxSceneSeconds: sceneLengthSettings.targetSeconds,
+          sceneVarianceSeconds: sceneLengthSettings.varianceSeconds,
+          sceneLengthSettings,
           vocalTailPaddingSeconds: Number(vocalTail.value || 0.6),
           beatUseSrtDurations: Boolean(beatUseSrtDurations.input.checked),
           beatFixedSceneDuration: Number(beatFixedSceneDuration.value || 4),
@@ -1302,6 +1465,12 @@ export function createLyricTranscription({
   async function createScenesFromTimestampedLyrics(presetOptions = null) {
     const options = presetOptions || await showTimestampedTranscribeModal();
     if (!options) return false;
+    if (options.sceneLengthSettings) {
+      state.timingStemSettings = {
+        ...(state.timingStemSettings && typeof state.timingStemSettings === "object" ? state.timingStemSettings : {}),
+        sceneLengthSettings: timestampedSceneLengthSettings(options.sceneLengthSettings),
+      };
+    }
     if (presetOptions && !confirmParenthesizedReferenceLyrics(options.referenceLyrics || "")) {
       return false;
     }
@@ -1585,6 +1754,27 @@ export function createLyricTranscription({
     return String(prepared.audio_path || "").trim();
   }
 
+  async function approvedTimestampedPayloadForProjectScene(segment) {
+    const projectFolder = String(projectInput.value || state.projectFolder || "").trim();
+    if (!projectFolder) throw new Error("Create or load a project before auto-timing cues.");
+    const result = await postJson("/vrgdg/music_builder/timing_stems/planner/state", {
+      project_folder: projectFolder,
+      include_source: true,
+    }, 120000);
+    if (result.snapshot_ready && result.source) {
+      const expectedHash = String(segment?.scene_plan?.source_snapshot_hash || "").trim();
+      const actualHash = String(result.source_snapshot_hash || "").trim();
+      if (expectedHash && actualHash !== expectedHash) {
+        throw new Error("The scene plan's approved timing source has changed. Review or rebuild the scene plan before auto-timing; no scene-audio transcription was queued.");
+      }
+      return approvedTimingPayloadForSegment(result.source, segment);
+    }
+    const code = String(result.blocking_reason?.code || (result.approval?.exists === false ? "NO_APPROVAL" : "APPROVAL_UNAVAILABLE"));
+    if (code === "NO_APPROVAL") return null;
+    const reason = String(result.blocking_reason?.error || "The approved timing could not be validated.").trim();
+    throw new Error(`Approved lyric timing is unavailable (${code}): ${reason} No scene-audio transcription was queued.`);
+  }
+
   async function autoTimeMiniMaxSingerCuesForSegment(segment, options = {}) {
     if (!segment) return false;
     const progress = createProgressWindow("Auto Time Singer Cues");
@@ -1600,9 +1790,22 @@ export function createLyricTranscription({
       if (!vocalCues.length) throw new Error("Add at least one lyric cue before auto-timing this scene.");
       progress.set("Preparing lyric cue text...", 5);
       const referenceLyrics = vocalCues.map((cue) => flattenLyricForPrompt(cue.text)).filter(Boolean).join("\n");
-      const audioPath = await prepareSceneAudioClipForTimestamping(segment, progress);
-      const payload = await runTimestampedCueWorkflow(audioPath, referenceLyrics, progress, timelineSegmentDuration(segment), options.unloadAfter !== false);
-      const timestamped = timestampedCueSegments(payload);
+      let timestamped = null;
+      let timingSource = "scene_audio_stablets";
+      if (!String(segment?.custom_audio_path || "").trim()) {
+        progress.set("Checking approved vocal-stem word timing...", 20);
+        const approvedPayload = await approvedTimestampedPayloadForProjectScene(segment);
+        if (approvedPayload) {
+          timestamped = timestampedCueSegments(approvedPayload);
+          if (!timestamped.length) throw new Error("The approved vocal-stem snapshot did not contain usable words for this scene.");
+          timingSource = "approved_words";
+        }
+      }
+      if (!timestamped) {
+        const audioPath = await prepareSceneAudioClipForTimestamping(segment, progress);
+        const payload = await runTimestampedCueWorkflow(audioPath, referenceLyrics, progress, timelineSegmentDuration(segment), options.unloadAfter !== false);
+        timestamped = timestampedCueSegments(payload);
+      }
       if (!timestamped.length) throw new Error("Stable-ts did not return usable cue timestamps for this scene.");
       progress.set("Applying timestamped cue rows...", 88);
       const shotAligned = exactShotTiming ? buildShotAlignedSingerCueMap(segment, timestamped, performer) : [];
@@ -1618,10 +1821,11 @@ export function createLyricTranscription({
       await autoSaveSessionQuiet("MiniMax singer cues auto-timed");
       const vocalReturned = timestamped.filter((item) => item.type !== "instrumental").length;
       const instrumentalReturned = rebuilt.filter((item) => item.type === "instrumental").length;
-      const warning = vocalReturned !== vocalCues.length
+      const warning = timingSource === "approved_words" ? "" : (vocalReturned !== vocalCues.length
         ? `\nWarning: Stable-ts returned ${vocalReturned} vocal cue${vocalReturned === 1 ? "" : "s"} for ${vocalCues.length} mapped lyric cue${vocalCues.length === 1 ? "" : "s"}. Review before rendering.`
-        : "";
-      progress.set(`Auto timing complete.\nVocal cues: ${vocalReturned}\nInstrumental gaps: ${instrumentalReturned}${exactShotTiming && shotAligned.length ? "\nExact words matched to storyboard shots." : ""}${warning}`, 100);
+        : "");
+      const sourceNote = timingSource === "approved_words" ? "\nSource: approved vocal-stem words (no new transcription)." : "";
+      progress.set(`Auto timing complete.\nVocal cues: ${vocalReturned}\nInstrumental gaps: ${instrumentalReturned}${exactShotTiming && shotAligned.length ? "\nExact words matched to storyboard shots." : ""}${sourceNote}${warning}`, 100);
       progress.close(2600);
       toast("Singer cue timing filled. Review with Play Cue before rendering.");
       return true;
@@ -1666,9 +1870,11 @@ export function createLyricTranscription({
   }
 
   return {
-    applyMappedTriggerPhrases, autoTimeAllMiniMaxSingerScenes, autoTimeMiniMaxSingerCuesForSegment,
+    applyMappedTriggerPhrases, applyRefreshedTimingSelection, autoTimeAllMiniMaxSingerScenes,
+    autoTimeMiniMaxSingerCuesForSegment, currentApprovedTimingRefreshPlan,
     createScenesFromTimestampedLyrics, flfSameLocationCameraDiversityDirection, playSingerCueRange,
-    prepareSceneAudioClipForTimestamping, projectLyricNotesPath, syncLyricAndSubjectNoteFiles,
+    prepareSceneAudioClipForTimestamping, projectLyricNotesPath, refreshApprovedTimingsForAllScenes,
+    regenerateRefreshedScenePrompts, syncLyricAndSubjectNoteFiles,
     transcribeExistingScenesWithOptions, transcribeLyricsForTimeline,
   };
 }

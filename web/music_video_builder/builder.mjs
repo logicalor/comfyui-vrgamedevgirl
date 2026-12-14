@@ -107,7 +107,7 @@ import { createMediaImport, installFileDropNavigationGuard } from "./media_impor
 import { createProjectFiles, wireContextFileInputs } from "./project_files.mjs";
 import { createLyricCues } from "./lyric_cues.mjs";
 import { applyLyricSectionsFromReferenceText, createLyricTranscription } from "./lyric_transcription.mjs";
-import { applyTimingWithSaveBoundary, buildAppliedState, openTimingStemsPanel, timingStemsNextOverlays } from "./timing_stems.mjs";
+import { applyTimingWithSaveBoundary, buildAppliedState, normalizeTimingStemSettings, openTimingStemsPanel, timingStemsNextOverlays } from "./timing_stems.mjs";
 import { createImageGeneration, zEnhancePayloadFromSettings } from "./image_generation.mjs";
 import { captureVideoFrameDataUrl, createTimelineActions, parseBulkTimeValue } from "./timeline_actions.mjs";
 import { createProjectActions } from "./project_actions.mjs";
@@ -753,6 +753,7 @@ export function openBuilder(node, options = {}) {
     advancedTwoPassControls, miniMaxAccelerationControls, miniMaxAddSpeakerCueButton,
     miniMaxAdvancedLatentUpscalerPicker, miniMaxAdvancedSettings, miniMaxAdvancedVramPreset, miniMaxAspectRatio, miniMaxAudioMode,
     miniMaxAudioNote, miniMaxAudioVaePicker, miniMaxAutoTimeAllScenesButton, miniMaxAutoTimeBeforePrompt,
+    miniMaxRefreshApprovedTimingsButton,
     miniMaxClipPicker, miniMaxContinuityMode, miniMaxContinuityNote, miniMaxContinuitySection, miniMaxContinuityPromptFromLastFrame,
     miniMaxCooldownFrames, miniMaxCreatePromptButton, miniMaxDenoise, miniMaxDiffusionModelPicker, miniMaxEnhancePromptButton,
     miniMaxEasyCacheBypass, miniMaxEasyCacheEndPercent, miniMaxEasyCacheReuseThreshold,
@@ -1047,6 +1048,7 @@ export function openBuilder(node, options = {}) {
     sceneSelectionUsesGlobalAudio: false,
     timingFrozen: false,
     timingStems: null,
+    timingStemSettings: normalizeTimingStemSettings(),
     // Timeline scenes are locked against dragging unless this browser turned that off.
     timelineDragLocked: savedSceneDragLock(),
     srtMode: false,
@@ -2060,12 +2062,15 @@ export function openBuilder(node, options = {}) {
   const {
     applyMappedTriggerPhrases, autoTimeAllMiniMaxSingerScenes, autoTimeMiniMaxSingerCuesForSegment,
     createScenesFromTimestampedLyrics, flfSameLocationCameraDiversityDirection, playSingerCueRange,
-    prepareSceneAudioClipForTimestamping, projectLyricNotesPath, syncLyricAndSubjectNoteFiles,
+    prepareSceneAudioClipForTimestamping, projectLyricNotesPath, refreshApprovedTimingsForAllScenes, syncLyricAndSubjectNoteFiles,
     transcribeExistingScenesWithOptions, transcribeLyricsForTimeline,
   } = createLyricTranscription({
     activeProjectFolderForSave, audio, audioInput, autoSaveSessionQuiet, buildShotAlignedSingerCueMap,
     createProgressWindow, currentVideoMode, flfTransitionLoraActive, formatLyricSegmentText,
-    miniMaxAutoTimeAllScenesButton, normalizeLyricCueMapForSegment, previousAutoChainSourceSegment,
+    miniMaxAutoTimeAllScenesButton, miniMaxRefreshApprovedTimingsButton,
+    miniMaxH3ModeForSegment: (...args) => miniMaxH3ModeForSegment(...args),
+    runMiniMaxH3PromptGeneration: (...args) => runMiniMaxH3PromptGeneration(...args),
+    normalizeLyricCueMapForSegment, previousAutoChainSourceSegment,
     projectInput, projectPromptsPath, pushHistory, renderMiniMaxSpeakerAssignmentPanel, saveSession,
     sceneDisplayName, segmentMappedLocationReference, segmentMappedLocationText,
     selectedPerformerSubjectsForSegment, state, syncInspector, updateAudioScrubbers,
@@ -2175,14 +2180,28 @@ export function openBuilder(node, options = {}) {
 
   // Vocal timing stems: extra stems that supply lyric timing only. Applying approved timing goes through
   // the same state shape as Load SRT; the main audio and existing scene content are left alone.
+  let timingStemSettingsSaveChain = Promise.resolve();
+  const persistTimingStemSettings = (settings) => {
+    state.timingStemSettings = normalizeTimingStemSettings(settings);
+    timingStemSettingsSaveChain = timingStemSettingsSaveChain.catch(() => {}).then(async () => {
+      const saved = await saveSession({ quiet: true, deferDerived: true });
+      if (!saved) return { ok: false, message: "The timing settings could not be saved with the project, so they will reset when the panel is reopened." };
+      if (saved.stale) return { ok: false, message: "" };
+      return { ok: true };
+    });
+    return timingStemSettingsSaveChain;
+  };
   const openTimingStemsModal = () => openTimingStemsPanel({
     projectFolder: () => activeProjectFolderForSave?.() || projectInput.value || state.projectFolder || "",
+    settings: state.timingStemSettings,
+    onSettingsChange: (settings) => persistTimingStemSettings(settings),
     getReferenceLyrics: () => String(state.lyricMapper?.source_text || ""),
     getSegments: () => state.segments,
     getOverlaySegments: () => state.overlaySegments,
     getDuration: () => Number(state.audioDuration || state.duration || 0),
     getAudioPath: () => String(state.audioPath || audioInput.value || ""),
     onStateChange: (manifest) => { state.timingStems = manifest; },
+    saveSession: (...args) => saveSession(...args),
     applyTiming: async (result) => {
       const applied = buildAppliedState(result, {
         normalizeSegments: normalizeImportedSrtSegments,
@@ -3032,6 +3051,7 @@ export function openBuilder(node, options = {}) {
   }
 
   miniMaxAutoTimeAllScenesButton.onclick = () => autoTimeAllMiniMaxSingerScenes();
+  miniMaxRefreshApprovedTimingsButton.onclick = () => refreshApprovedTimingsForAllScenes();
 
   async function autoSaveSessionQuiet(reason = "", { force = false } = {}) {
     if (!state.autoSaveEnabled && !force) return false;
