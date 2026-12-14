@@ -12,7 +12,10 @@ import array
 import uuid
 import folder_paths
 
-from ..core.atomic_write import atomic_write_text
+try:
+    from ..core.atomic_write import atomic_write_text
+except ImportError:  # imported as a top-level package by unit tests
+    from core.atomic_write import atomic_write_text
 from .paths import _copy_file_into_folder, _load_json_file, _newest_file, _resolve_existing_file, _safe_project_name
 
 
@@ -108,6 +111,53 @@ def _format_srt_time(seconds):
     return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
 
 
+def _format_srt_time_us(microseconds):
+    """``hh:mm:ss,mmm`` from exact integer microseconds (ROUND_HALF_UP, mirroring the planner)."""
+    value = int(microseconds)
+    total_ms = 0 if value <= 0 else (value + 500) // 1000
+    hours = total_ms // 3600000
+    total_ms %= 3600000
+    minutes = total_ms // 60000
+    total_ms %= 60000
+    secs = total_ms // 1000
+    millis = total_ms % 1000
+    return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
+
+
+def _is_scene_plan_segment(segment):
+    return str(segment.get("source") or "") == "scene_plan" or isinstance(segment.get("scene_plan"), dict)
+
+
+def _scene_plan_segment_text(segment):
+    """Exact aggregated planner lyric text; a lyric-free scene uses the non-empty SRT placeholder."""
+    lines = [line for line in str(segment.get("lyric_text") or "").splitlines() if line.strip()]
+    return "\n".join(lines) or "[instrumental]"
+
+
+def _segments_to_srt(segments, text_field="label", respect_scene_plan=False):
+    lines = []
+    ordered = sorted(segments, key=lambda item: float(item.get("start", 0) or 0))
+    for index, segment in enumerate(ordered, start=1):
+        scene_plan = bool(respect_scene_plan and text_field == "label" and _is_scene_plan_segment(segment))
+        if scene_plan:
+            start_us = int(round(float(segment.get("start", 0) or 0) * 1_000_000))
+            end_us = int(round(float(segment.get("end", 0) or 0) * 1_000_000))
+            if end_us <= start_us:
+                # Compiled scenes are positive; keep a positive boundary if a hand-edited value is not.
+                end_us = start_us + 1
+            start_text = _format_srt_time_us(start_us)
+            end_text = _format_srt_time_us(end_us)
+            text = _scene_plan_segment_text(segment)
+        else:
+            start = float(segment.get("start", 0) or 0)
+            end = max(start + 0.1, float(segment.get("end", start + 4) or start + 4))
+            start_text = _format_srt_time(start)
+            end_text = _format_srt_time(end)
+            text = str(segment.get(text_field) or segment.get("label") or segment.get("t2i_prompt") or f"Scene {index}").strip()
+        lines.extend([str(index), f"{start_text} --> {end_text}", text, ""])
+    return "\n".join(lines).strip() + "\n"
+
+
 def _parse_srt_time(text):
     match = re.match(r"^\s*(\d+):(\d+):(\d+)[,.](\d+)\s*$", str(text or ""))
     if not match:
@@ -116,7 +166,7 @@ def _parse_srt_time(text):
     return hours * 3600 + minutes * 60 + seconds + millis / 1000.0
 
 
-def _parse_srt_segments(srt_text):
+def _parse_srt_segments(srt_text, minimum_duration=0.1):
     blocks = re.split(r"\n\s*\n", str(srt_text or "").strip(), flags=re.MULTILINE)
     segments = []
     for block in blocks:
@@ -128,7 +178,7 @@ def _parse_srt_segments(srt_text):
             continue
         left, right = [part.strip() for part in lines[timing_index].split("-->", 1)]
         start = _parse_srt_time(left)
-        end = max(start + 0.1, _parse_srt_time(right))
+        end = max(start + max(0.0, float(minimum_duration)), _parse_srt_time(right))
         label = " ".join(lines[timing_index + 1:]).strip() or f"Scene {len(segments) + 1}"
         segments.append(
             {
@@ -155,17 +205,6 @@ def _load_srt_segments(path):
     if not segments:
         raise ValueError("No SRT timing blocks were found.")
     return {"srt_path": srt_path, "segments": segments}
-
-
-def _segments_to_srt(segments, text_field="label"):
-    lines = []
-    ordered = sorted(segments, key=lambda item: float(item.get("start", 0) or 0))
-    for index, segment in enumerate(ordered, start=1):
-        start = float(segment.get("start", 0) or 0)
-        end = max(start + 0.1, float(segment.get("end", start + 4) or start + 4))
-        text = str(segment.get(text_field) or segment.get("label") or segment.get("t2i_prompt") or f"Scene {index}").strip()
-        lines.extend([str(index), f"{_format_srt_time(start)} --> {_format_srt_time(end)}", text, ""])
-    return "\n".join(lines).strip() + "\n"
 
 
 def _read_audio_peaks_with_torchaudio(audio_path, target_peaks=1600):

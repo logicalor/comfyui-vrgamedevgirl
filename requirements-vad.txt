@@ -1,0 +1,15 @@
+# Optional Silero VAD for opt-in VAD/energy-guided WhisperX crop selection in Timing Stems.
+#
+# Do NOT install this file normally: a normal `pip install silero-vad` pulls its own torch/torchaudio
+# requirements and can replace the working ROCm torch 2.14 / torchaudio 2.11 stack.
+#
+# Install it without dependencies instead, into the same environment that already has a working
+# torch/torchaudio/numpy, and with ffmpeg available for audio decoding:
+#
+#     pip install --no-deps silero-vad
+#
+# (Or: `pip install --no-deps -r requirements-vad.txt`.)
+#
+# The first VAD call downloads Silero's small model (to the torch hub cache) and may need network access.
+# VAD can be wrong on singing; the selection is always a review candidate, never an automatic apply.
+silero-vad

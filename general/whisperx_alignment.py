@@ -176,12 +176,20 @@ def align_reference_line(
     device: Optional[str] = None,
     model_name: Optional[str] = None,
     model_dir: Optional[str] = None,
+    alignment_start: Any = None,
+    alignment_end: Any = None,
 ) -> Dict[str, Any]:
     """Force-align ``reference_text`` on one audio crop and return its local word timings.
 
     Only the supplied lyric line is aligned; nothing is transcribed. Returned word times are relative to
     the crop (the caller maps them onto the full song with the crop start). A word WhisperX could not
     time is counted in ``dropped_words`` instead of being guessed.
+
+    ``alignment_start``/``alignment_end`` optionally restrict the transcript window inside the *same*
+    audio file, as seconds from the original crop's start. The audio handed to WhisperX is still the full
+    crop and WhisperX adds the window start back to every word time, so the returned word times stay
+    relative to the original crop even when only a sub-range was aligned. Both default to the whole crop,
+    which is exactly the previous behaviour.
 
     Raises ``ValueError`` for missing input and ``RuntimeError`` when the optional package is missing,
     with the no-deps install command in the message.
@@ -207,7 +215,21 @@ def align_reference_line(
             audio_seconds = len(audio) / float(SAMPLE_RATE)
         except TypeError:
             audio_seconds = 0.0
-    transcript = [{"start": 0.0, "end": round(float(audio_seconds), 3), "text": text}]
+    window_start = 0.0 if alignment_start is None else (_to_seconds(alignment_start) or 0.0)
+    window_end = audio_seconds if alignment_end is None else _to_seconds(alignment_end)
+    if window_end is None:
+        window_end = audio_seconds
+    window_start = max(0.0, window_start)
+    if audio_seconds and audio_seconds > 0:
+        window_start = min(window_start, audio_seconds)
+        window_end = min(window_end, audio_seconds)
+    window_end = max(window_start, window_end)
+    if window_end <= window_start + 1e-3:
+        raise ValueError(
+            "The requested WhisperX alignment window is empty "
+            f"({window_start:.3f}-{window_end:.3f}s of {audio_seconds:.3f}s)."
+        )
+    transcript = [{"start": round(float(window_start), 3), "end": round(float(window_end), 3), "text": text}]
     with _RUN_LOCK:
         result = whisperx.align(transcript, model, metadata, audio, chosen_device)
 
@@ -257,6 +279,8 @@ def align_reference_line(
         "language": chosen_language,
         "model_metadata": _model_metadata(metadata, chosen_model, chosen_device, chosen_language),
         "duration_seconds": round(float(audio_seconds), 3),
+        "alignment_start": round(float(window_start), 3),
+        "alignment_end": round(float(window_end), 3),
         "sentence_count": sentence_count,
         "words": words,
         "dropped_words": dropped,
