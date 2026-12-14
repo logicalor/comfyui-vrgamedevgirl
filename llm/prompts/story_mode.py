@@ -5,6 +5,8 @@ Rule shared by every prompt here: lyrics set mood and emotion only. They can be 
 never decide a story event or a place.
 """
 
+from .affect_guidance import affect_contract_block
+
 LYRICS_ARE_MOOD_ONLY = (
     "Lyrics rule: the song lyrics are literal or metaphorical. Use them only for mood and emotion. "
     "Never take a story event, a character, an object or a place from the lyrics."
@@ -218,12 +220,20 @@ def made_places_block(made_places_text):
 
 def story_book_instruction(*, premise, cast_text, tone_notes, scene_count, song_seconds, lyric_guidance, lyrics,
                            previous_book, seed, allow_new_cast=False, video_style="music_video", lead_name="",
-                           template=None, act_count=0, places_text=""):
+                           template=None, act_count=0, places_text="", affect_brief=""):
     """Draft the whole story book from the user's premise, in ``act_count`` acts (0 lets the scene count decide)."""
     acts, paragraphs = story_book_size(scene_count, act_count)
     extra_rules = (f"- {USER_PLACES_RULE}\n" if str(places_text or "").strip() else "") + f"- {CHARACTER_NOTES_RULE}\n"
+    has_affect = bool(str(affect_brief or "").strip())
+    brief_block = (
+        "Observed musical brief (uncertain, for tone and pacing only):\n"
+        f"{str(affect_brief).strip()}\n\n"
+        if has_affect else ""
+    )
+    contract_prefix = affect_contract_block() if has_affect else ""
     return (
-        render_with_realism(template or STORY_BOOK_TEMPLATE, {
+        contract_prefix
+        + render_with_realism(template or STORY_BOOK_TEMPLATE, {
             "medium_rule": story_medium_rule(video_style, lead_name), "acts": acts, "chapters": acts,
             "paragraphs": paragraphs,
             "scene_count": scene_count, "song_seconds": f"{song_seconds:.0f}",
@@ -236,6 +246,7 @@ def story_book_instruction(*, premise, cast_text, tone_notes, scene_count, song_
         f"Cast:\n{cast_text or '[none, invent a small cast]'}\n\n"
         f"{user_places_block(places_text)}"
         f"Tone, genre and world notes:\n{tone_notes or '[none]'}\n\n"
+        + brief_block +
         "Song map in order (time, section, lyric). The timing and energy set the story's pace; the lyric words are "
         f"for mood and emotion only:\n{lyrics or '[none]'}\n\n"
         "Previous draft to move away from on this reroll (do not reuse anyone from it who is not in the cast):\n"
@@ -481,12 +492,18 @@ STORY_SCENE_PLAN_TEMPLATE = (
 
 def story_scene_plan_instruction(*, act_title, act_summary, setting_name, chapter_text, scenes_text, cast_text,
                                  spot_min_scenes, previous_spot, lyric_guidance, known_spots, video_style="music_video",
-                                 act_cast="", main_name="", template=None, places_text="", made_places_text=""):
-    """Give every scene of one act its slice of the story, a spot, a mood, a performance and its cast."""
+                                 act_cast="", main_name="", template=None, places_text="", made_places_text="",
+                                 affect_instruction=""):
+    """Give every scene of one act its slice of the story, a spot, a mood, a performance and its cast.
+
+    ``affect_instruction`` is supplied only when the project opted in to Audio Affect and at least one scene
+    of this act has valid evidence. An empty string leaves the prior instruction text unchanged.
+    """
     if str(made_places_text or "").strip():
         own_places, places_text = f"- {MADE_PLACES_RULE_FOR_SPOTS}\n", ""
     else:
         own_places = f"- {USER_PLACES_RULE_FOR_SPOTS}\n" if str(places_text or "").strip() else ""
+    evidence_rule = f"\n{affect_contract_block()}{affect_instruction}\n" if str(affect_instruction or "").strip() else ""
     return (
         render_with_realism(template or STORY_SCENE_PLAN_TEMPLATE, {
             "main_character_line": f"{main_name} is the main character and is in most scenes. " if main_name else "",
@@ -496,6 +513,7 @@ def story_scene_plan_instruction(*, act_title, act_summary, setting_name, chapte
             "lyric_guidance": lyric_guidance,
         })
         + own_places
+        + evidence_rule
         + "Return JSON only: {\"scenes\": [{\"scene\": 1, \"story_slice\": \"...\", \"spot\": \"...\", \"mood\": \"...\", "
         "\"performance\": \"singing\", \"continues\": false, \"continuation\": \"...\", \"cast\": [\"...\"], "
         "\"performer\": \"...\", \"interaction\": \"...\"}]}\n\n"
@@ -563,6 +581,63 @@ STORY_SCENE_PLAN_SCHEMA = {
     "required": ["scenes"],
     "additionalProperties": False,
 }
+
+
+# The one instruction added to a Story Scene Plan request when the project opted in to Audio Affect and at
+# least one scene of the act has valid evidence. Projects without affect keep the prior text.
+STORY_AFFECT_EVIDENCE_INSTRUCTION = (
+    "Observed audio affect is uncertain, non-binding evidence about the music's\n"
+    "context and local intensity. It may support or deliberately contrast the story.\n"
+    "It must not determine plot, location, cast, performers, lyric timing, or user\n"
+    "overrides. Do not restate it as a character's actual feelings."
+)
+
+
+AFFECT_SUGGESTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "suggestions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "integer"},
+                    "suggestion": {"type": "string"},
+                },
+                "required": ["scene", "suggestion"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["suggestions"],
+    "additionalProperties": False,
+}
+
+
+def affect_suggestion_instruction(*, act_title, act_summary, scenes_text, cast_text, lyric_guidance):
+    """Ask for one optional mood suggestion per scene of one act, using the observed affect only as evidence.
+
+    This is a separate producer from the Story Scene Plan: its reply never becomes an accepted mood by itself.
+    """
+    return (
+        affect_contract_block()
+        + "You suggest an optional mood for scenes of one act of a music video story, using the observed audio "
+        "affect as uncertain evidence.\n\n"
+        "Rules:\n"
+        "- suggestion: 2-5 words of emotion for the scene's accepted mood, or an empty string when you have no "
+        "useful suggestion. Write it fresh for this scene; never copy the observed sentence.\n"
+        "- Observed audio affect is uncertain, non-binding evidence about the music's context and local "
+        "intensity. It may support or deliberately contrast the story.\n"
+        "- It must not determine plot, location, cast, performers, lyric timing, or user overrides. Do not "
+        "restate it as a character's actual feelings.\n"
+        "- A scene with no observed affect evidence gets an empty suggestion.\n"
+        "- The story, the user's direction and the lyrics outrank the observed affect where they disagree.\n"
+        "- " + lyric_guidance + "\n"
+        + "Return JSON only: {\"suggestions\": [{\"scene\": 1, \"suggestion\": \"...\"}]}\n\n"
+        f"Act: {act_title}\n{act_summary}\n\n"
+        f"Cast:\n{cast_text or '[none]'}\n\n"
+        f"Scenes of this act:\n{scenes_text}"
+    )
 
 
 STORY_SETTING_LOOKS_TEMPLATE = (

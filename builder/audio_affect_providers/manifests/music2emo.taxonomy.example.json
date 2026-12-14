@@ -1,0 +1,7 @@
+{
+  "provider_id": "music2emo",
+  "provider_version": "1.0",
+  "dimensional_scope": "static-model-estimate",
+  "labels": [],
+  "notes": "Copy to music2emo.taxonomy.json and populate labels from the pinned model card. The adapter refuses an empty taxonomy, and the file must be hashed in the manifest. Labels are provider-native mood keys; do not rename them to local UI wording here."
+}

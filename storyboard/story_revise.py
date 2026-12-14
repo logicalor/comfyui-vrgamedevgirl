@@ -15,6 +15,7 @@ from .story_mode import (
     normalize_story_book,
     normalize_story_scene_plan,
     normalize_story_settings,
+    preserved_mood_fields,
     story_book_to_text,
 )
 
@@ -83,7 +84,9 @@ def revise_story_from_scene(payload):
     entry.update({
         "story_slice": _clean_scene_text(scene.get("story_slice"), 1200),
         "spot": _clean_scene_text(scene.get("spot") or "", 160) or entry["spot"],
-        "mood": _clean_scene_text(scene.get("mood") or "", 200) or entry["mood"],
+        # Same rule as a replan: a locked, manual or accepted-affect mood is kept (even an intentionally empty
+        # one); only an ordinary story/legacy mood takes the LLM's answer here.
+        **preserved_mood_fields(entry, scene.get("mood")),
         "performer_ids": performers,
         "performer_id": performers[0] if performers else "",
         "interaction": _clean_scene_text(scene.get("interaction") or "", 600) if len(entry["cast_ids"]) > 1 else "",

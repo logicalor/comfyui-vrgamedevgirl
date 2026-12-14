@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "provider": {
+    "id": "music2emo",
+    "version": "1.0",
+    "code_revision": "REPLACE_WITH_PINNED_COMMIT",
+    "code_source": "REPLACE_WITH_PINNED_REPOSITORY_AND_COMMIT_URL"
+  },
+  "execution": {
+    "device": "cpu",
+    "python": "/REPLACE/WITH/ISOLATED/VENV/bin/python",
+    "runner_module": "vrgdg_audio_affect_runner.music2emo",
+    "timeout_seconds": 900
+  },
+  "audio": {
+    "input_sample_rate": 24000,
+    "channels": 1,
+    "window_us": 30000000,
+    "hop_us": 5000000,
+    "min_support_us": 5000000
+  },
+  "artifacts": [
+    {
+      "id": "mert-encoder",
+      "role": "weights",
+      "path": "REPLACE/mert.pt",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    },
+    {
+      "id": "chord-key-model",
+      "role": "weights",
+      "path": "REPLACE/chord-key.pt",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    },
+    {
+      "id": "classifier-weights",
+      "role": "weights",
+      "path": "REPLACE/classifier.pt",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    },
+    {
+      "id": "provider-code",
+      "role": "code",
+      "path": "REPLACE/provider-code.tar.gz",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    }
+  ],
+  "taxonomy": {
+    "path": "music2emo.taxonomy.json",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "license_audit": {
+    "audited": false,
+    "auditor": "REPLACE_WITH_AUDITOR",
+    "date": "1970-01-01",
+    "whole_chain": false,
+    "commercial_use": false,
+    "redistribution": false,
+    "entries": [
+      {
+        "component_id": "provider-code",
+        "component": "Music2Emotion code",
+        "kind": "code",
+        "spdx": "UNKNOWN",
+        "source": "REPLACE_WITH_PINNED_SOURCE",
+        "commercial_use": false,
+        "redistribution": false
+      },
+      {
+        "component_id": "mert-encoder",
+        "component": "MERT encoder weights",
+        "kind": "weights",
+        "spdx": "UNKNOWN",
+        "source": "REPLACE_WITH_PINNED_SOURCE",
+        "commercial_use": false,
+        "redistribution": false
+      },
+      {
+        "component_id": "chord-key-model",
+        "component": "Chord/key model weights",
+        "kind": "weights",
+        "spdx": "UNKNOWN",
+        "source": "REPLACE_WITH_PINNED_SOURCE",
+        "commercial_use": false,
+        "redistribution": false
+      },
+      {
+        "component_id": "classifier-weights",
+        "component": "Classifier weights",
+        "kind": "weights",
+        "spdx": "UNKNOWN",
+        "source": "REPLACE_WITH_PINNED_SOURCE",
+        "commercial_use": false,
+        "redistribution": false
+      },
+      {
+        "component_id": "taxonomy",
+        "component": "Music2Emotion mood taxonomy",
+        "kind": "taxonomy",
+        "spdx": "UNKNOWN",
+        "source": "REPLACE_WITH_PINNED_SOURCE",
+        "commercial_use": false,
+        "redistribution": false
+      }
+    ]
+  },
+  "manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

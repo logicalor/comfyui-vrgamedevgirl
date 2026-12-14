@@ -3,6 +3,8 @@
 import importlib
 import json
 import sys
+import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -12,6 +14,24 @@ if str(ROOT.parent) not in sys.path:
     sys.path.insert(0, str(ROOT.parent))
 
 story_revise = importlib.import_module(f"{ROOT.name}.storyboard.story_revise")
+
+
+def setUpModule():
+    # ComfyUI's folder_paths is only needed by the project's own instruction overrides; stub it so this
+    # pure Story Mode test can run outside ComfyUI (alone as well as in a combined suite).
+    global _stubbed_folder_paths
+    _stubbed_folder_paths = "folder_paths" not in sys.modules
+    if _stubbed_folder_paths:
+        sys.modules["folder_paths"] = types.SimpleNamespace(
+            get_output_directory=lambda: tempfile.gettempdir(),
+            get_input_directory=lambda: tempfile.gettempdir(),
+            get_temp_directory=lambda: tempfile.gettempdir(),
+        )
+
+
+def tearDownModule():
+    if globals().get("_stubbed_folder_paths"):
+        sys.modules.pop("folder_paths", None)
 
 
 def payload():
@@ -76,6 +96,41 @@ class ReviseFromSceneTests(unittest.TestCase):
     def test_an_empty_reply_changes_nothing(self):
         with self.assertRaises(ValueError):
             self.run_step({"scene": {}, "act_summary": "", "chapter_paragraphs": [], "other_scenes": []})
+
+    def run_step_with_mood(self, mood_fields, llm_mood):
+        data = payload()
+        data["story_layer"]["story_scene_plan"][1].update(mood_fields)
+        reply = {"scene": {"story_slice": "Joe arrives; Mara freezes.", "spot": "Kitchen", "mood": llm_mood,
+                           "performer": "Mara", "interaction": ""},
+                 "act_summary": "", "chapter_paragraphs": [], "other_scenes": []}
+
+        def fake(payload_, instruction, **kwargs):
+            return json.dumps(reply), {"runner": "fake", "used_model": "m"}
+
+        with patch.object(story_revise, "_run", fake):
+            result = story_revise.revise_story_from_scene(data)
+        return next(item for item in result["story_layer"]["story_scene_plan"] if item["scene_id"] == "s2")
+
+    def test_a_manual_mood_survives_the_revision(self):
+        entry = self.run_step_with_mood({"mood": "ironic cheer", "mood_source": "manual"}, "stunned")
+        self.assertEqual((entry["mood"], entry["mood_source"]), ("ironic cheer", "manual"))
+
+    def test_an_accepted_affect_mood_survives_with_its_analysis_id(self):
+        entry = self.run_step_with_mood(
+            {"mood": "brittle restraint", "mood_source": "affect", "affect_suggestion": "brittle restraint",
+             "affect_analysis_id": "main_" + "a" * 64},
+            "stunned",
+        )
+        self.assertEqual((entry["mood"], entry["mood_source"], entry["affect_analysis_id"]),
+                         ("brittle restraint", "affect", "main_" + "a" * 64))
+
+    def test_a_locked_intentionally_empty_mood_survives_the_revision(self):
+        entry = self.run_step_with_mood({"mood": "", "mood_source": "story", "mood_locked": True}, "stunned")
+        self.assertEqual((entry["mood"], entry["mood_source"], entry["mood_locked"]), ("", "story", True))
+
+    def test_an_ordinary_story_mood_still_takes_the_revision(self):
+        entry = self.run_step_with_mood({"mood": "lonely", "mood_source": "story"}, "stunned")
+        self.assertEqual((entry["mood"], entry["mood_source"]), ("stunned", "story"))
 
 
 if __name__ == "__main__":

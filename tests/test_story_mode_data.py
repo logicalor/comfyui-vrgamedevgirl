@@ -48,6 +48,12 @@ class StoryModeDataTests(unittest.TestCase):
                 got = {entry["scene_id"]: [entry["continues_previous"], entry["continuation_source"]] for entry in plan}
                 self.assertEqual(got, item["expect"])
 
+    def test_mood_transition_cases(self):
+        for item in CASES["mood_transitions"]:
+            with self.subTest(item["name"]):
+                self.assertEqual(story_mode.ignore_affect_suggestion(dict(item["entry"])), item["ignore"])
+                self.assertEqual(story_mode.clear_affect_scene(dict(item["entry"])), item["clear"])
+
     def test_beat_context_says_the_scene_continues(self):
         layer = {"story_scene_plan": [
             {"scene_id": "s1", "story_slice": "She reads."},

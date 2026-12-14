@@ -109,6 +109,15 @@ function lengthContext() {
 
 const lengthsOf = scenes => Array.from(scenes, scene => Math.round((scene.end - scene.start) * 100) / 100);
 
+test("shared scene-length settings default and normalize for older sessions", () => {
+  const context = vm.createContext({ DEFAULT_SCENE_VARIANCE_SECONDS: 2 });
+  vm.runInContext(functionSource(transcription, "timestampedSceneLengthSettings"), context);
+  const settings = (value) => JSON.parse(JSON.stringify(vm.runInContext(`timestampedSceneLengthSettings(${JSON.stringify(value)})`, context)));
+  assert.deepEqual(settings(null), { minSeconds: 1, targetSeconds: 8, varianceSeconds: 2 });
+  assert.deepEqual(settings({ minSeconds: 2, targetSeconds: 6.5, varianceSeconds: 1.5 }), { minSeconds: 2, targetSeconds: 6.5, varianceSeconds: 1.5 });
+  assert.deepEqual(settings({ minSeconds: 12, targetSeconds: 8 }), { minSeconds: 12, targetSeconds: 12, varianceSeconds: 2 });
+});
+
 test("scene lengths stay between min and max + variance, and short lines merge", () => {
   const run = lengthContext();
   const scenes = run(`enforceTimestampedSceneLengths([

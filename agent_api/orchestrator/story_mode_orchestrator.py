@@ -179,11 +179,14 @@ def create_story_book(project_id: str, params: Optional[Dict[str, Any]] = None) 
         tone_notes=params.get("tone_notes") or "",
         previous_book=params.get("previous_book") or _story_layer(session).get("story_book_text") or "",
         max_new_tokens=int(params.get("max_new_tokens") or 6000),
+        project_folder=_folder,
     )
     result = book_funcs.draft_story_book(request)
     saved = _save_fields(project_id, result["story_layer"])
     return {"story_book": result["story_book"], "story_book_text": result["story_layer"]["story_book_text"],
             "story_settings": result["story_layer"]["story_settings"], "removed_people": result.get("removed_people", []),
+            "affect_analysis_id": str(result.get("affect_analysis_id") or ""),
+            "affect_brief": result.get("affect_brief") or {},
             "model": result.get("used_model"), **saved}
 
 
@@ -297,7 +300,8 @@ def create_story_scene_plan(project_id: str, params: Optional[Dict[str, Any]] = 
     _require_scenes(cards)
     request = _request(session, params, cards, act_id=params.get("act_id") or "",
                        spot_min_scenes=params.get("spot_min_scenes"),
-                       timeline_markers=session.get("timeline_markers") or [])
+                       timeline_markers=session.get("timeline_markers") or [],
+                       project_folder=folder)
     try:
         result = plan_funcs.build_story_scene_plan(request, progress=progress)
     except ValueError as error:

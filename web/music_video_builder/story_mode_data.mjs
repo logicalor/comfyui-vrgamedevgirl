@@ -20,6 +20,8 @@ export const STORY_CONTINUATION_MODES = ["off", "location", "llm"];
 // Story Builder steps whose output is stamped with prints of what it was made from (see story_staleness.mjs).
 export const STORY_STAMP_SECTIONS = ["acts", "plan", "places", "beats", "prompts"];
 const CONTINUATION_SOURCES = ["auto", "llm", "manual"];
+export const MOOD_SOURCES = ["", "story", "affect", "manual"];
+const AFFECT_ANALYSIS_ID = /^(?:main|vocal)_[0-9a-f]{64}$/;
 export const DEFAULT_SPOT_MIN_SCENES = 3;
 export const PLAN_PERFORMANCE_MODES = ["singing", "speaking", "no_lip_sync", "instrumental"];
 
@@ -136,6 +138,76 @@ export function normalizePlanPerformance(value) {
   return "singing";
 }
 
+// "", "story", "affect" or "manual". A legacy missing/unknown value is "" (treated as story).
+export function normalizeMoodSource(value) {
+  const text = storyLine(value, 20).toLowerCase();
+  return MOOD_SOURCES.includes(text) ? text : "";
+}
+
+// A main_/vocal_ analysis id, or "" when missing or malformed.
+export function normalizeAffectAnalysisId(value) {
+  const text = storyLine(value, 80);
+  return AFFECT_ANALYSIS_ID.test(text) ? text : "";
+}
+
+// Drop the current suggestion only. The accepted mood, its source and its lock stay as they are; the
+// analysis id stays only while the accepted mood came from affect.
+export function ignoreAffectSuggestion(entry) {
+  const value = { ...(entry && typeof entry === "object" ? entry : {}) };
+  value.affect_suggestion = "";
+  value.mood_source = normalizeMoodSource(value.mood_source);
+  value.affect_analysis_id = value.mood_source === "affect" ? normalizeAffectAnalysisId(value.affect_analysis_id) : "";
+  return value;
+}
+
+// Remove the suggestion and its analysis id. An accepted affect mood is cleared too; a Story or manual
+// mood is kept. The lock changes only through an explicit Lock/Unlock action.
+export function clearAffectScene(entry) {
+  const value = { ...(entry && typeof entry === "object" ? entry : {}) };
+  value.affect_suggestion = "";
+  value.affect_analysis_id = "";
+  value.mood_source = normalizeMoodSource(value.mood_source);
+  if (value.mood_source === "affect") {
+    value.mood = "";
+    value.mood_source = "";
+  }
+  return value;
+}
+
+// Accept the current suggestion: the accepted mood becomes the suggestion and its source affect, and the
+// analysis id is kept. The lock is preserved; callers disable this action while a scene is locked, so a locked
+// mood is never changed by accepting a suggestion.
+export function useAffectSuggestion(entry) {
+  const value = { ...(entry && typeof entry === "object" ? entry : {}) };
+  const suggestion = storyLine(value.affect_suggestion, 200);
+  if (!suggestion || value.mood_locked === true) return value;
+  value.mood = suggestion;
+  value.mood_source = "affect";
+  value.affect_analysis_id = normalizeAffectAnalysisId(value.affect_analysis_id);
+  return value;
+}
+
+// A manual mood edit by the user. Typing and reverting to the same value is not a change, so the accepted
+// source is kept; only a real value change makes the mood manual. The lock is preserved, and the analysis
+// id stays only while a suggestion exists or the replaced mood came from affect.
+export function manualMoodEdit(entry, mood) {
+  const value = { ...(entry && typeof entry === "object" ? entry : {}) };
+  const nextMood = storyLine(mood, 200);
+  if (nextMood === storyLine(value.mood, 200)) return value;
+  const keepId = Boolean(storyLine(value.affect_suggestion, 200)) || normalizeMoodSource(value.mood_source) === "affect";
+  value.mood = nextMood;
+  value.mood_source = nextMood ? "manual" : "";
+  value.affect_analysis_id = keepId ? normalizeAffectAnalysisId(value.affect_analysis_id) : "";
+  return value;
+}
+
+// Lock or unlock a scene's mood. Nothing else changes.
+export function setMoodLocked(entry, locked) {
+  const value = { ...(entry && typeof entry === "object" ? entry : {}) };
+  value.mood_locked = locked === true;
+  return value;
+}
+
 export function normalizeStoryScenePlan(value) {
   const plan = [];
   const seen = new Set();
@@ -144,12 +216,22 @@ export function normalizeStoryScenePlan(value) {
     const sceneId = storyLine(item.scene_id, 160);
     if (!sceneId || seen.has(sceneId)) continue;
     seen.add(sceneId);
+    const moodSource = normalizeMoodSource(item.mood_source);
+    const affectSuggestion = storyLine(item.affect_suggestion, 200);
+    let affectAnalysisId = normalizeAffectAnalysisId(item.affect_analysis_id);
+    if (!affectSuggestion && moodSource !== "affect") affectAnalysisId = "";
     plan.push({
       scene_id: sceneId,
       act_id: storyLine(item.act_id, 80),
       story_slice: storyText(item.story_slice, 1200),
       spot: storyLine(item.spot, 160),
       mood: storyLine(item.mood, 200),
+      // Who the accepted mood came from ("" is a legacy Story mood), whether the user locked it, and the
+      // optional audio-affect suggestion with the analysis id behind the suggestion or accepted affect mood.
+      mood_source: moodSource,
+      mood_locked: item.mood_locked === true,
+      affect_suggestion: affectSuggestion,
+      affect_analysis_id: affectAnalysisId,
       performance_mode: normalizePlanPerformance(item.performance_mode),
       note_sources: storyIdList(item.note_sources, 12),
       continues_previous: item.continues_previous === true,

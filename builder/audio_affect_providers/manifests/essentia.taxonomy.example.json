@@ -1,0 +1,7 @@
+{
+  "provider_id": "essentia",
+  "provider_version": "2.1",
+  "dimensional_scope": "static-model-estimate",
+  "labels": [],
+  "notes": "Essentia exposes native 1-9 valence/arousal. Mood labels are optional for this provider, so an empty list is valid. Still hash and license this file."
+}

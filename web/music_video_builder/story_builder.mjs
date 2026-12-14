@@ -1,7 +1,9 @@
 // Story Builder: the Story Mode workspace. One window with tabs in the order a story music video is made
 // (Song, Cast, Story, Acts, Scenes, Places, Beats & Prompts). It reads and writes the same session state as the
 // Video Builder and calls /vrgdg/storyboard/story_mode/{action} for the LLM steps.
-import { audioUrl, postJson } from "./comfy_api.mjs";
+import {
+  audioUrl, getBuilderSessionSaveRevision, getJson, postJson, syncBuilderSessionSaveRevision,
+} from "./comfy_api.mjs";
 import { escapeHtml, makeButton, makeField, makeInput, makeSelect, normalizeProjectVideoEngine, toast } from "./controls.mjs";
 import { normalizeFluxReferenceBuilder } from "./reference_data.mjs";
 import { mergeActs, moveActBorder, splitAct, validateStoryActs } from "./story_acts_data.mjs";
@@ -15,11 +17,13 @@ import { applyStoryLocations } from "./story_locations_data.mjs";
 import { fillStoryStamps, stampStory } from "./story_staleness.mjs";
 import {
   applySceneCast, applyStoryBookText, isStoryPersonCard, normalizeSpotMinScenes, normalizeStoryActs, normalizeStoryBook,
-  normalizeStoryContinuationMode, normalizeStoryScenePlan, normalizeStorySettings, normalizeStoryVideoStyle,
-  planSegmentFields, resolveStoryContinuations, STORY_CAST_ROLES, STORY_CHAPTER_COLORS, STORY_FLOW_VERSION,
-  STORY_RELATIONSHIP_TYPES, STORY_VIDEO_STYLES, storyBookToText,
+  clearAffectScene, ignoreAffectSuggestion, manualMoodEdit, normalizeAffectAnalysisId, normalizeStoryContinuationMode,
+  normalizeStoryScenePlan, normalizeStorySettings, normalizeStoryVideoStyle, planSegmentFields,
+  resolveStoryContinuations, setMoodLocked, STORY_CAST_ROLES, STORY_CHAPTER_COLORS, STORY_FLOW_VERSION,
+  STORY_RELATIONSHIP_TYPES, STORY_VIDEO_STYLES, storyBookToText, useAffectSuggestion,
 } from "./story_mode_data.mjs";
 import { normalizeTimelineMarkers } from "./timeline_state.mjs";
+import { AUDIO_AFFECT_ROUTES, audioAffectActionMessage, createAudioAffectController } from "./audio_affect.mjs";
 
 // Below the Reference Builder (100006) and Line Mapping windows, so the tools it opens appear on top.
 const STORY_BUILDER_Z = 100004;
@@ -38,6 +42,7 @@ const CONTINUATION_MODE_LABELS = {
   llm: "Let the LLM decide from the story",
 };
 const CONTINUATION_SOURCE_LABELS = { auto: "same spot", llm: "LLM", manual: "you" };
+const MOOD_SOURCE_LABELS = { "": "not set", story: "from the story", manual: "yours", affect: "accepted suggestion" };
 // The Spot choice of a scene whose planned spot has no location card yet: saving keeps the spot as written.
 const KEEP_SPOT = "__keep_spot__";
 const MASKED_COLOR = "#a3e635";
@@ -580,6 +585,11 @@ export function createStoryBuilder({
     backdrop.append(shell);
     document.body.append(backdrop);
 
+    // Audio Affect: one controller per open window. It only reads state, saves its own
+    // preferences, and starts/cancels the local-signal job when the user asks. It never writes the
+    // story, a prompt, a beat or a scene mood, and it stops polling on close or a song change.
+    const audioAffect = createAudioAffectController({ getJson, postJson, projectFolder });
+
     const tabButtons = new Map();
     const progressBars = new Map();
     const staleBadges = new Map();
@@ -859,10 +869,11 @@ export function createStoryBuilder({
         table.append(line);
       });
       scenes.append(table);
+      const affectSection = audioAffect.renderSongSection({ segments: all });
       const defaults = card("Scene Defaults", "The look and feel every scene starts from: speed and music style presets, camera flow, motion, cuts, performance and facial direction. Use Fill Missing or Replace All to update existing scenes. Saved when you leave this tab.");
       const defaultsHost = el("div", "flex:1 1 auto;min-height:680px;display:flex;");
       defaults.append(defaultsHost);
-      content.append(summary, defaults, notes, scenes);
+      content.append(summary, affectSection, defaults, notes, scenes);
       hostSceneDefaults(defaultsHost);
     }
 
@@ -968,6 +979,29 @@ export function createStoryBuilder({
       };
       places.append(placesBox);
 
+      const musicalCard = card("Musical brief (optional)",
+        "When affect is enabled, Draft Story automatically includes this uncertain evidence for tone and pacing only. It never decides plot, cast, locations or timing.");
+      const musicalText = el("div", "font-size:12px;color:#cbd5e1;line-height:1.5;white-space:pre-wrap;", "",);
+      musicalCard.append(musicalText);
+      const paintMusicalBrief = () => {
+        const brief = audioAffect.musicalBrief;
+        if (!brief) {
+          musicalText.textContent = "Read the current analysis and approved timing to prepare the optional brief. Draft Story does not require it.";
+          return;
+        }
+        if (!brief.available) {
+          musicalText.textContent = `${brief.reason || "No current affect brief is available."} Draft Story can still run normally.`;
+          return;
+        }
+        const structureNote = brief.structure?.source === "llm_inferred"
+          ? "Structure: inferred from the song’s lyrics and affect timeline."
+          : brief.structure?.source === "fallback_time_thirds"
+            ? "Structure: time thirds (fallback)."
+            : "";
+        musicalText.textContent = structureNote ? `${structureNote}\n\n${brief.briefText}` : brief.briefText;
+      };
+      void audioAffect.loadLyricAlignment().then(paintMusicalBrief);
+
       const idea = card("Premise", "A sentence or a full outline. The LLM writes the book from it, using the characters ticked above, their personalities and your locations.");
       const premise = textarea(current.overall_story_idea, "A son rides the night train home to find out why his father left.", 70);
       const savePremise = async (announce) => {
@@ -997,7 +1031,9 @@ export function createStoryBuilder({
           previous_book: current.story_book_text || "", seed: String(Date.now()) }, "Writing the story");
         if (data?.story_layer) {
           await saveLayer(data.story_layer, "story builder story drafted", { book: true });
-          toast(removedNote(data, "Story written. Review it, then create the acts."));
+          toast(removedNote(data, data.affect_analysis_id
+            ? "Story written with the musical brief. Review it, then create the acts."
+            : "Story written. Review it, then create the acts."));
           show("story");
         }
       };
@@ -1074,7 +1110,7 @@ export function createStoryBuilder({
           row(direction, rewrite));
       }
 
-      content.append(people, places, idea, own, book, chapters);
+      content.append(people, places, musicalCard, idea, own, book, chapters);
     }
 
     // ---------------------------------------------------------------- Acts
@@ -1411,9 +1447,27 @@ export function createStoryBuilder({
       let reviseFromScene = null;
       const top = card("Scene plan", "Every scene gets its part of the act, a spot inside the chapter's setting, a mood and a performance. Your notes win over the story.");
       const planAll = makeButton(Object.keys(plan).length ? "Replan All Scenes" : "Plan All Scenes", "primary");
+      const planAllBase = Object.keys(plan).length ? "Replan All Scenes" : "Plan All Scenes";
+      const affectBatchNote = el("div", "font-size:11px;color:#94a3b8;line-height:1.45;", "",);
+      const syncAffectPlanCopy = () => {
+        const enabled = audioAffect.snapshot.optedIn;
+        planAll.textContent = enabled ? `${planAllBase} With Affect` : planAllBase;
+        planAll.title = enabled
+          ? "Plan every act in one run using current affect evidence. Manual, accepted and locked moods are preserved."
+          : "Plan every act using the story and your direction.";
+        affectBatchNote.textContent = enabled
+          ? "Batch mode: affect evidence is included automatically. No per-scene suggestion approval is needed; manual, accepted and locked moods are preserved."
+          : "";
+      };
+      syncAffectPlanCopy();
       planAll.disabled = Boolean(blocked);
       planAll.onclick = async () => {
         const done = await planActs(acts, acts, "Planning the scenes");
+        if (done && audioAffect.snapshot.optedIn) {
+          const covered = audioAffect.scenes?.scenes?.length || 0;
+          const remaining = Math.max(0, segments().length - covered);
+          toast(`Scene plan complete with affect evidence for ${covered} scene${covered === 1 ? "" : "s"}.${remaining ? ` ${remaining} scene${remaining === 1 ? "" : "s"} continued with Story evidence only.` : " All scenes have current evidence."} Manual and locked moods were preserved.`);
+        }
         if (done && writeAfterPlan) await writeBeatsAndPrompts(segments().map((segment) => segment.id));
         show("scenes");
       };
@@ -1443,7 +1497,12 @@ export function createStoryBuilder({
       writeBox.onchange = () => { writeAfterPlan = writeBox.checked; };
       writeLabel.append(writeBox, document.createTextNode("After planning or updating a scene, also write its new beat and video prompt now (off: run them from 7. Beats & Prompts)"));
       top.append(topActions, loopLabel, writeLabel);
-      content.append(top);
+      const affectBanner = el("div");
+      content.append(top, affectBatchNote, affectBanner);
+      // One evidence slot per scene, filled asynchronously from /audio_affect/scenes. Evidence is
+      // read-only: it never writes the mood, the plan or a prompt.
+      const affectSlots = new Map();
+      const moodPainters = [];
 
       // Acts whose scenes were planned before the act, its chapter, the story or the cast changed.
       const stale = staleness();
@@ -1504,6 +1563,135 @@ export function createStoryBuilder({
       const chapters = normalizeStoryBook(current.story_book).chapters;
       const numberById = Object.fromEntries(all.map((segment, index) => [segment.id, index + 1]));
       // Each act is one section: a framed block in its chapter's colour holding the scenes that tell it.
+      // ---- Audio Affect suggestions (per act). Suggestions write only affect_suggestion and its analysis id.
+      // Suggested, accepted and observed values stay separate, and no suggestion invalidates a beat or a prompt.
+      const setActMessage = (node, text, tone = "info") => {
+        node.textContent = text || "";
+        node.style.display = text ? "" : "none";
+        node.style.color = tone === "error" ? "#fecaca" : tone === "warn" ? "#fde68a" : "#bae6fd";
+      };
+      const suggestionStatus = (entry) => {
+        if (!String(entry.affect_suggestion || "").trim()) return { text: "none", tone: "muted" };
+        const suggestionId = String(entry.affect_analysis_id || "");
+        const currentId = String(audioAffect.snapshot?.current?.main_analysis_id || audioAffect.scenes?.main_analysis_id || "");
+        if (!suggestionId) return { text: "suggested (analysis id not recorded)", tone: "warn" };
+        if (!currentId) return { text: "suggested (current analysis not loaded)", tone: "warn" };
+        if (suggestionId === currentId) return { text: "suggested from the current analysis", tone: "ok" };
+        return { text: "STALE: suggested from an older analysis", tone: "warn" };
+      };
+      // Persist the plan rows, then ask for one act's suggestions. The backend never reads or writes an accepted
+      // mood; the merge below writes only the suggestion fields.
+      const suggestMoodsForAct = async (act, message) => {
+        setActMessage(message, "");
+        pushHistory();
+        await savePlanEdits("story builder scene edits before affect suggestions");
+        try {
+          const data = await postJson(AUDIO_AFFECT_ROUTES.suggest, {
+            project_folder: projectFolder(),
+            act_id: act.id,
+            story_layer: layer(),
+            scenes: segments(),
+            reference_builder: state.fluxReferenceBuilder,
+            timeline_markers: state.timelineMarkers || [],
+          });
+          const entries = Array.isArray(data?.entries) ? data.entries : [];
+          if (!entries.length) {
+            setActMessage(message, data?.reason || "No suggestions were returned for this act.", "warn");
+            return false;
+          }
+          const returned = new Map(entries.map((entry) => [String(entry?.scene_id || ""), entry]));
+          let suggestions = 0;
+          const nextPlan = normalizeStoryScenePlan(layer().story_scene_plan).map((entry) => {
+            const item = returned.get(entry.scene_id);
+            if (!item) return entry;
+            const suggestion = String(item.affect_suggestion || "").trim();
+            if (suggestion) suggestions += 1;
+            // An empty fresh suggestion leaves an accepted affect mood's analysis id alone; otherwise the id
+            // follows the suggestion that exists. Accepted mood, source and lock are never touched here.
+            const analysisId = suggestion
+              ? normalizeAffectAnalysisId(item.affect_analysis_id)
+              : (entry.mood_source === "affect" ? String(entry.affect_analysis_id || "") : "");
+            return { ...entry, affect_suggestion: suggestion, affect_analysis_id: analysisId };
+          });
+          if (!suggestions) {
+            setActMessage(message, data?.reason || "No scene in this act had usable affect evidence, so nothing was suggested. Existing suggestions are kept.", "warn");
+            return false;
+          }
+          // No marks: a suggestion never marks a beat or a prompt out of date. Only the plan is saved.
+          await saveLayer({ story_scene_plan: nextPlan }, "story builder affect mood suggestions");
+          toast(`${suggestions} mood suggestion${suggestions === 1 ? "" : "s"} added for ${act.title || act.id}. Accepted moods did not change.`);
+          return true;
+        } catch (error) {
+          setActMessage(message, audioAffectActionMessage(error, "Could not suggest moods from affect:"), "error");
+          return false;
+        }
+      };
+      // Apply accepted suggestions through the server's own save path. Empty moods apply first; every scene with
+      // an existing mood needs its own confirmation. Nothing is written in memory until the server succeeds, and
+      // the returned save counter is adopted before any later save.
+      const applySuggestionsForAct = async (act, message) => {
+        setActMessage(message, "");
+        pushHistory();
+        await savePlanEdits("story builder scene edits before applying affect suggestions");
+        const live = Object.fromEntries(normalizeStoryScenePlan(layer().story_scene_plan).map((entry) => [entry.scene_id, entry]));
+        const candidates = (act.scene_ids || []).map((id) => live[id]).filter((entry) => entry && String(entry.affect_suggestion || "").trim());
+        const unlocked = candidates.filter((entry) => entry.mood_locked !== true);
+        const locked = candidates.filter((entry) => entry.mood_locked === true);
+        if (!unlocked.length) {
+          setActMessage(message, locked.length
+            ? `Every scene with a suggestion is locked (unlock them first): ${locked.map((entry) => `Scene ${numberById[entry.scene_id]}`).join(", ")}.`
+            : "No scene in this act has a suggestion yet. Suggest moods for this act first.", "warn");
+          return false;
+        }
+        const empty = unlocked.filter((entry) => !String(entry.mood || "").trim());
+        const replace = unlocked.filter((entry) => String(entry.mood || "").trim());
+        const chosen = empty.map((entry) => entry.scene_id);
+        const declined = [];
+        for (const entry of replace) {
+          const number = numberById[entry.scene_id];
+          const source = MOOD_SOURCE_LABELS[entry.mood_source || ""] || "existing";
+          const accepted = window.confirm?.(`Scene ${number} already has the mood "${entry.mood}" (${source}). Replace it with the suggested mood "${entry.affect_suggestion}"?`) !== false;
+          if (accepted) chosen.push(entry.scene_id);
+          else declined.push(number);
+        }
+        if (!chosen.length) {
+          setActMessage(message, declined.length
+            ? `Nothing was applied. You declined the replacement for Scene${declined.length === 1 ? "" : "s"} ${declined.join(", ")}.`
+            : "Nothing was applied: no empty mood had a suggestion.", "warn");
+          return false;
+        }
+        await audioAffect.refreshState();
+        const hash = String(audioAffect.snapshot.source.content_sha256 || "");
+        if (!hash) {
+          setActMessage(message, "The current main-audio hash is not available. Open the Song tab or press Refresh State, then try again. Nothing was applied.", "error");
+          return false;
+        }
+        try {
+          const data = await postJson(AUDIO_AFFECT_ROUTES.apply, {
+            project_folder: projectFolder(),
+            scene_ids: chosen,
+            expected_save_revision: getBuilderSessionSaveRevision(),
+            main_audio_sha256: hash,
+          });
+          // Adopt the server's save counter first, so no later save can send an older revision and clobber it.
+          syncBuilderSessionSaveRevision(Number(data?.builder_save_revision ?? data?.revision ?? 0));
+          const savedPlan = Array.isArray(data?.story_scene_plan)
+            ? normalizeStoryScenePlan(data.story_scene_plan)
+            : normalizeStoryScenePlan(layer().story_scene_plan);
+          state.builderStoryLayer = normalizeBuilderStoryLayer({ ...state.builderStoryLayer, story_scene_plan: savedPlan });
+          render();
+          audioAffect.invalidateScenes();
+          const appliedCount = Array.isArray(data?.applied_scene_ids) ? data.applied_scene_ids.length : chosen.length;
+          const skipped = locked.length ? ` Locked scenes were skipped: ${locked.map((entry) => `Scene ${numberById[entry.scene_id]}`).join(", ")}.` : "";
+          toast(`Applied ${appliedCount} affect suggestion${appliedCount === 1 ? "" : "s"}.${skipped}`);
+          return true;
+        } catch (error) {
+          // No in-memory mutation on failure: the server wrote nothing.
+          setActMessage(message, audioAffectActionMessage(error, "Could not apply the affect suggestions:"), "error");
+          return false;
+        }
+      };
+
       const makeSection = (act) => {
         const chapterIndex = act ? chapters.findIndex((chapter) => chapter.id === act.chapter_id) : -1;
         const color = chapterIndex >= 0 ? STORY_CHAPTER_COLORS[chapterIndex % STORY_CHAPTER_COLORS.length] : "#475569";
@@ -1519,7 +1707,30 @@ export function createStoryBuilder({
         );
         const header = el("div", "display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding-bottom:8px;border-bottom:1px solid #1e3a5f;");
         header.append(heading);
+        let actMessage = null;
         if (act) {
+          actMessage = el("div", "font-size:12px;line-height:1.4;display:none;");
+          actMessage.setAttribute("role", "alert");
+          const suggestMoods = makeButton("Suggest Moods From Affect");
+          suggestMoods.title = "Ask for optional mood suggestions from this act's observed audio affect. Accepted moods, prompts and beats are not changed.";
+          suggestMoods.disabled = Boolean(blocked) || !act.scene_ids.length;
+          suggestMoods.onclick = async () => {
+            suggestMoods.disabled = true;
+            suggestMoods.textContent = "Suggesting…";
+            const done = await suggestMoodsForAct(act, actMessage);
+            suggestMoods.disabled = Boolean(blocked) || !act.scene_ids.length;
+            suggestMoods.textContent = "Suggest Moods From Affect";
+            if (done) show("scenes");
+          };
+          const applyMoods = makeButton("Apply Suggestions");
+          applyMoods.title = "Apply suggestions to empty moods. Replacing an existing, manual or affect mood asks per scene. Locked scenes are skipped.";
+          applyMoods.disabled = Boolean(blocked) || !act.scene_ids.some((id) => plan[id]?.affect_suggestion);
+          applyMoods.onclick = async () => {
+            applyMoods.disabled = true;
+            const done = await applySuggestionsForAct(act, actMessage);
+            applyMoods.disabled = false;
+            if (done) show("scenes");
+          };
           const replan = makeButton("Replan This Act");
           replan.title = "Tell the LLM where this happens and what must happen, then replan all of this act's scenes or only the ones you pick.";
           replan.onclick = () => openReplanDialog(act, () => show("scenes"));
@@ -1529,9 +1740,10 @@ export function createStoryBuilder({
           describe.onclick = async () => {
             if (await rewriteActDescription(act)) show("scenes");
           };
-          header.append(replan, describe);
+          header.append(suggestMoods, applyMoods, replan, describe);
         }
         section.append(header);
+        if (actMessage) section.append(actMessage);
         if (act?.summary) section.append(el("div", "font-size:12px;color:#cbd5e1;line-height:1.45;", act.summary));
         if (staleIds.length) {
           const keep = makeButton("Keep As Is");
@@ -1577,6 +1789,72 @@ export function createStoryBuilder({
         mood.placeholder = "Mood";
         const performance = makeSelect(PERFORMANCE_OPTIONS.map(([value]) => value), entry.performance_mode);
         for (const option of performance.options) option.textContent = PERFORMANCE_OPTIONS.find(([value]) => value === option.value)?.[1] || option.value;
+        const affectSlot = el("div", "display:flex;flex-direction:column;gap:4px;");
+        affectSlots.set(segment.id, affectSlot);
+        affectSlot.style.display = "none";
+        const moodStack = el("div", "display:flex;flex-direction:column;gap:4px;flex:1 1 200px;min-width:0;");
+        // Three separate values: observed affect (the evidence slot), the optional suggested mood, and the
+        // accepted mood the user owns. Insights never overwrite the accepted mood by themselves.
+        const acceptedLine = el("div", "font-size:11px;line-height:1.4;color:#cbd5e1;");
+        const suggestionLine = el("div", "font-size:11px;line-height:1.4;color:#94a3b8;");
+        const moodActions = el("div", "display:flex;flex-wrap:wrap;gap:4px;align-items:center;");
+        const useButton = makeButton("Use suggestion");
+        const editButton = makeButton("Edit");
+        editButton.title = "Edit the accepted mood by hand. It becomes yours and the lock stays as it is.";
+        const ignoreButton = makeButton("Ignore");
+        ignoreButton.title = "Drop only the suggestion. The accepted mood, its source and the lock stay as they are.";
+        const lockButton = makeButton(entry.mood_locked ? "Unlock" : "Lock");
+        lockButton.title = "A locked mood is kept through replans and suggestions.";
+        const clearButton = makeButton("Clear");
+        clearButton.title = "Remove the suggestion and its analysis id. An accepted affect mood is cleared too; a Story or manual mood is kept.";
+        moodActions.append(useButton, editButton, ignoreButton, lockButton, clearButton);
+        const paintMoodMeta = (display = entry) => {
+          const suggestion = String(entry.affect_suggestion || "").trim();
+          const status = suggestionStatus(entry);
+          suggestionLine.textContent = suggestion
+            ? `Suggested mood: "${suggestion}" · ${status.text}`
+            : "Suggested mood: none yet for this scene.";
+          suggestionLine.style.color = !suggestion ? "#94a3b8" : status.tone === "warn" ? "#fbbf24" : "#a5f3fc";
+          const source = MOOD_SOURCE_LABELS[display.mood_source || ""] || "not set";
+          acceptedLine.textContent = `Accepted mood: ${display.mood ? `"${display.mood}"` : "(empty)"} · ${source}${display.mood_locked ? " · LOCKED" : ""}`;
+          acceptedLine.style.color = display.mood_locked ? "#fde68a" : display.mood ? "#e2e8f0" : "#94a3b8";
+          useButton.disabled = !suggestion || entry.mood_locked === true;
+          useButton.title = entry.mood_locked === true ? "Unlock the scene first."
+            : !suggestion ? "Suggest moods for this act first."
+              : "Set the accepted mood to the suggestion and mark it as accepted from affect.";
+          ignoreButton.disabled = !suggestion;
+          clearButton.disabled = !(suggestion || entry.affect_analysis_id || entry.mood_source === "affect");
+          lockButton.textContent = entry.mood_locked ? "Unlock" : "Lock";
+          lockButton.title = entry.mood_locked ? "Let replans and suggestions change this mood again." : "Keep this accepted mood through replans and suggestions.";
+        };
+        // Typing previews the accepted mood as the user's own, but the entry keeps its saved value until
+        // savePlanEdits() diffs it. Typing a value and reverting therefore leaves the source unchanged.
+        mood.oninput = () => {
+          paintMoodMeta(manualMoodEdit(entry, mood.value));
+        };
+        useButton.onclick = () => {
+          if (entry.mood_locked === true) return; // a locked mood is never changed by accepting a suggestion
+          Object.assign(entry, useAffectSuggestion(entry));
+          mood.value = entry.mood;
+          paintMoodMeta();
+        };
+        editButton.onclick = () => { mood.focus(); mood.select?.(); };
+        ignoreButton.onclick = () => {
+          Object.assign(entry, ignoreAffectSuggestion(entry));
+          paintMoodMeta();
+        };
+        lockButton.onclick = () => {
+          Object.assign(entry, setMoodLocked(entry, entry.mood_locked !== true));
+          paintMoodMeta();
+        };
+        clearButton.onclick = () => {
+          Object.assign(entry, clearAffectScene(entry));
+          mood.value = entry.mood;
+          paintMoodMeta();
+        };
+        paintMoodMeta();
+        moodPainters.push(paintMoodMeta);
+        moodStack.append(mood, acceptedLine, suggestionLine, moodActions, affectSlot);
         const story = el("div", "display:flex;flex-direction:column;gap:6px;");
         // Who is in the scene: click a name to add or remove them. A cast you change here wins over the story.
         const picked = new Set(entry.cast_ids || []);
@@ -1697,7 +1975,7 @@ export function createStoryBuilder({
         drawOrder();
         const interaction = textarea(entry.interaction, "What the characters do with each other, e.g. Mara reaches for Joe's hand; he pulls away.", 34);
         const userNote = textarea(entry.user_note, "Your direction for this scene: what should happen, what a character does. The story follows it.", 34);
-        story.append(slice, row(spot, mood, performance), castRow, orderRow, itemsRow, interaction, userNote);
+        story.append(slice, row(spot, moodStack, performance), castRow, orderRow, itemsRow, interaction, userNote);
         if (entry.act_id) {
           const update = makeButton("Update Story From This Scene");
           update.title = "Keeps this scene's characters and your direction, rewrites the scene to match, and adapts its act and chapter. Scenes that may no longer fit are named so you can replan them.";
@@ -1804,13 +2082,28 @@ export function createStoryBuilder({
             spot: placeCards.some((place) => place.id === item.spot.value)
               ? spotNameOfCard(placeCards.find((place) => place.id === item.spot.value), settingList)
               : item.entry.spot,
-            mood: item.mood.value,
+            ...moodEdit(item),
             performance_mode: item.performance.value,
             continues_previous: on,
             continuation_source: manual ? "manual" : item.entry.continuation_source,
             continuation_direction: item.direction ? item.direction.value.trim() : item.entry.continuation_direction,
           };
         });
+        // The mood is diffed per row, never assigned blind: changing it makes it the user's own (the lock stays),
+        // and a still-empty suggestion leaves no analysis id behind. An untouched mood keeps its source and id.
+        function moodEdit(item) {
+          const mood = item.mood.value;
+          const suggestion = String(item.entry.affect_suggestion || "").trim();
+          const analysisId = item.entry.affect_analysis_id || "";
+          // The analysis id stays only while a suggestion exists or the accepted mood came from affect.
+          const keepId = Boolean(suggestion) || item.entry.mood_source === "affect";
+          // A real value change only: typing and reverting to the same trimmed value keeps the source.
+          const changed = String(mood ?? "").trim() !== String(item.entry.mood ?? "").trim();
+          if (changed) {
+            return { mood, mood_source: mood.trim() ? "manual" : "", affect_analysis_id: keepId ? analysisId : "" };
+          }
+          return { mood, mood_source: item.entry.mood_source || "", affect_analysis_id: keepId ? analysisId : "" };
+        }
         // Clothing and props: the scene's mapping keeps its people and gets the chosen items after them, and the
         // scene remembers who wears or uses each one. Only scenes whose items changed are touched.
         const refs = normalizeFluxReferenceBuilder(state.fluxReferenceBuilder);
@@ -1886,6 +2179,14 @@ export function createStoryBuilder({
         if (writeAfterPlan) await writeBeatsAndPrompts([segment.id]);
         show("scenes");
       };
+      // Read scene evidence once when this tab opens. An opt-out returns nothing, so no slot fills.
+      void audioAffect.attachSceneSlots(affectSlots, {
+        banner: affectBanner,
+        onUpdate: () => {
+          syncAffectPlanCopy();
+          moodPainters.forEach((paint) => paint());
+        },
+      });
     }
 
     // ---------------------------------------------------------------- Places
@@ -2167,6 +2468,7 @@ export function createStoryBuilder({
     async function show(tabId) {
       stopSceneAudio();
       await leaveHostedTab();
+      audioAffect.release();
       activeTab = renderers[tabId] ? tabId : "song";
       content.textContent = "";
       fillStamps();
@@ -2189,6 +2491,7 @@ export function createStoryBuilder({
     async function closeStoryBuilder() {
       stopSceneAudio();
       await leaveHostedTab();
+      audioAffect.destroy();
       backdrop.remove();
       open = null;
       render();

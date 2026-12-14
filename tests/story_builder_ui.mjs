@@ -743,3 +743,47 @@ test('leaving Places after Auto Map changed the mapping makes the plan spots fol
   findButton('Close').onclick();
   await tick();
 });
+
+test('saving the scene plan diffs each mood: changed moods become manual and keep a lock', async () => {
+  const { state, builder } = setup();
+  const A = `main_${'a'.repeat(64)}`;
+  const B = `main_${'b'.repeat(64)}`;
+  const C = `main_${'c'.repeat(64)}`;
+  const D = `main_${'d'.repeat(64)}`;
+  const [one, two, three, four, five, six] = state.builderStoryLayer.story_scene_plan;
+  // Unchanged accepted affect mood: source and analysis id stay.
+  Object.assign(one, { mood: 'brittle restraint', mood_source: 'affect', affect_suggestion: 'brittle restraint', affect_analysis_id: A });
+  // Changed mood with a pending suggestion: manual, and the suggestion's analysis id stays.
+  Object.assign(two, { mood: 'calm', mood_source: 'story', affect_suggestion: 'cold resolve', affect_analysis_id: B });
+  // Changed mood with no suggestion: manual, and the analysis id is cleared.
+  Object.assign(three, { mood: 'calm', mood_source: 'affect', affect_suggestion: '', affect_analysis_id: C });
+  // Cleared mood: no source, but the suggestion's analysis id stays while the suggestion exists.
+  Object.assign(four, { mood: 'calm', mood_source: 'affect', affect_suggestion: 'tender', affect_analysis_id: D });
+  // A locked manual mood is never treated as a new Story mood.
+  Object.assign(five, { mood: 'ironic cheer', mood_source: 'manual', mood_locked: true });
+  six.mood = '';
+  builder.openStoryBuilder({ tab: 'scenes' });
+  await tick();
+  const moods = document.body.all().filter((node) => node.tagName === 'INPUT' && node.placeholder === 'Mood');
+  assert.equal(moods.length, 6, 'one mood field per scene');
+  moods[1].value = 'furious';
+  moods[2].value = 'tender';
+  moods[3].value = '';
+  await findButton('Save Scene Plan And Notes').onclick();
+  const plan = Object.fromEntries(state.builderStoryLayer.story_scene_plan.map((entry) => [entry.scene_id, entry]));
+  assert.deepEqual([plan.seg_1.mood, plan.seg_1.mood_source, plan.seg_1.affect_analysis_id],
+    ['brittle restraint', 'affect', A], 'an unchanged mood keeps its source and analysis id');
+  assert.deepEqual([plan.seg_2.mood, plan.seg_2.mood_source, plan.seg_2.affect_analysis_id],
+    ['furious', 'manual', B], 'a changed mood is the user\'s and keeps the suggestion\'s analysis id');
+  assert.deepEqual([plan.seg_3.mood, plan.seg_3.mood_source, plan.seg_3.affect_analysis_id],
+    ['tender', 'manual', ''], 'no suggestion leaves no analysis id behind');
+  assert.deepEqual([plan.seg_4.mood, plan.seg_4.mood_source, plan.seg_4.affect_analysis_id],
+    ['', '', D], 'clearing the mood clears its source; a pending suggestion keeps its analysis id');
+  assert.deepEqual([plan.seg_5.mood, plan.seg_5.mood_source, plan.seg_5.mood_locked],
+    ['ironic cheer', 'manual', true], 'a lock and its manual source survive a save');
+  const normalized = normalizeBuilderStoryLayer(state.builderStoryLayer).story_scene_plan;
+  assert.deepEqual([normalized[0].mood_source, normalized[0].mood_locked, normalized[0].affect_analysis_id],
+    ['affect', false, A], 'normalizeBuilderStoryLayer keeps the mood metadata');
+  findButton('Close').onclick();
+  await tick();
+});

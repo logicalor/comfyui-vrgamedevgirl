@@ -30,6 +30,11 @@ rustapp/
 # Playwright MCP session logs and screenshots (can contain connection tokens)
 .playwright-mcp/
 
+# Local-only Audio Affect model artifacts and machine-specific sealed manifests
+builder/audio_affect_providers/artifacts/
+builder/audio_affect_providers/manifests/*.manifest.json
+builder/audio_affect_providers/manifests/*.taxonomy.json
+
 # Editor and AI tooling
 .claude/
 .vscode/

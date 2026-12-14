@@ -24,6 +24,7 @@ from ...builder.lyric_scenes import (
     segments_from_timestamped_payload,
 )
 from ...core.atomic_write import atomic_write_json
+from ...builder import scene_plan_snapshot, scene_plan_store
 from ...runner import utility_workflows
 from ...runner.minimax_inputs import _prepare_scene_audio_clip
 from ...minimax import shot_prompt
@@ -74,6 +75,34 @@ def time_scene_singer_cues(session: Dict[str, Any], folder: str, segment: Dict[s
     if performer is None:
         raise ValidationError(f"Scene {index + 1}: auto-time-before-prompt needs a mapped singer.")
     custom_audio = str(segment.get("custom_audio_path") or "").strip()
+    if not custom_audio:
+        try:
+            approved_source = scene_plan_store.load_planned_source(folder, force_audio_hash=False)
+        except scene_plan_snapshot.ScenePlanError as exc:
+            if exc.code != "NO_APPROVAL":
+                raise ValidationError(
+                    f"Scene {index + 1}: approved lyric timing is unavailable ({exc.code}): {exc}. "
+                    "No scene-audio transcription was queued."
+                ) from exc
+        else:
+            expected_hash = str((segment.get("scene_plan") or {}).get("source_snapshot_hash") or "").strip()
+            actual_hash = scene_plan_snapshot.source_snapshot_hash(approved_source)
+            if expected_hash and expected_hash != actual_hash:
+                raise ValidationError(
+                    f"Scene {index + 1}: the scene plan's approved timing source has changed. "
+                    "Review or rebuild the scene plan before auto-timing; no scene-audio transcription was queued."
+                )
+            try:
+                approved_payload = shot_prompt.approved_timestamped_payload(approved_source, segment)
+                if approved_payload:
+                    cues = shot_prompt.shot_aligned_singer_cues(approved_payload, cut_plan, performer)
+                    if not cues:
+                        raise ValueError("the approved snapshot returned no usable words")
+                    fields = {"lyric_cue_map": cues, "lyric_performance_mode": "cue_map", "lyric_shot_word_timing_enabled": True}
+                    segment.update(fields)
+                    return fields
+            except ValueError as exc:
+                raise ValidationError(f"Scene {index + 1}: {exc}") from exc
     source = custom_audio or session_audio_path(session)
     if not source:
         raise ValidationError(f"Scene {index + 1}: load project audio or add custom scene audio before auto-timing cues.")
