@@ -50,7 +50,7 @@ def _google_rest_parts_from_contents(contents) -> list[dict]:
     return parts
 
 
-def _google_generate_content_rest(api_key: str, model: str, contents) -> dict:
+def _google_generate_content_rest(api_key: str, model: str, contents, max_tokens=None) -> dict:
     safe_model = urllib.parse.quote(str(model or "").strip(), safe="-_.~")
     safe_key = urllib.parse.quote(str(api_key or "").strip(), safe="")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{safe_model}:generateContent?key={safe_key}"
@@ -62,6 +62,8 @@ def _google_generate_content_rest(api_key: str, model: str, contents) -> dict:
             }
         ]
     }
+    if max_tokens is not None:
+        payload["generationConfig"] = {"maxOutputTokens": int(max_tokens)}
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json",
@@ -84,12 +86,15 @@ def _google_generate_content_rest(api_key: str, model: str, contents) -> dict:
         raise Exception(f"Google REST network error: {e}")
 
 
-def _google_generate_content(api_key: str, model: str, contents):
+def _google_generate_content(api_key: str, model: str, contents, max_tokens=None):
     genai_new = _load_google_genai_client()
     if genai_new is not None and hasattr(genai_new, "Client"):
         client = genai_new.Client(api_key=api_key)
-        return client.models.generate_content(model=model, contents=contents)
-    return _google_generate_content_rest(api_key=api_key, model=model, contents=contents)
+        kwargs = {"model": model, "contents": contents}
+        if max_tokens is not None:
+            kwargs["config"] = {"max_output_tokens": int(max_tokens)}
+        return client.models.generate_content(**kwargs)
+    return _google_generate_content_rest(api_key=api_key, model=model, contents=contents, max_tokens=max_tokens)
 
 
 def _extract_google_inline_image(response) -> Optional[Image.Image]:

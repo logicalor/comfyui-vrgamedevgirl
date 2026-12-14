@@ -675,6 +675,7 @@ class VRGDG_LLM_Multi:
         prompt: str,
         pil_images: list[Image.Image],
         extra_headers=None,
+        max_tokens: Optional[int] = None,
     ) -> Tuple[str, Optional[Image.Image]]:
         headers = {
             "Authorization": f"Bearer {api_key}",
@@ -701,6 +702,8 @@ class VRGDG_LLM_Multi:
             "model": model,
             "messages": messages,
         }
+        if max_tokens is not None:
+            payload["max_tokens"] = int(max_tokens)
         data = self._post_json(f"{base_url}/chat/completions", headers, payload)
         choices = data.get("choices", [])
         if not choices:
@@ -779,7 +782,7 @@ class VRGDG_LLM_Multi:
         text = revised.strip() if isinstance(revised, str) and revised.strip() else "Image generated."
         return text, pil
 
-    def _call_anthropic(self, api_key: str, model: str, prompt: str, pil_images: list[Image.Image]) -> Tuple[str, Optional[Image.Image]]:
+    def _call_anthropic(self, api_key: str, model: str, prompt: str, pil_images: list[Image.Image], max_tokens: Optional[int] = None) -> Tuple[str, Optional[Image.Image]]:
         headers = {
             "x-api-key": api_key,
             "anthropic-version": "2023-06-01",
@@ -802,7 +805,7 @@ class VRGDG_LLM_Multi:
 
         payload = {
             "model": model,
-            "max_tokens": 1024,
+            "max_tokens": 1024 if max_tokens is None else int(max_tokens),
             "messages": [{"role": "user", "content": content}],
         }
         data = self._post_json("https://api.anthropic.com/v1/messages", headers, payload)
@@ -816,14 +819,14 @@ class VRGDG_LLM_Multi:
             raise Exception(f"Empty Anthropic response: {data}")
         return out, None
 
-    def _call_google(self, api_key: str, model: str, prompt: str, pil_images: list[Image.Image]) -> Tuple[str, Optional[Image.Image]]:
+    def _call_google(self, api_key: str, model: str, prompt: str, pil_images: list[Image.Image], max_tokens: Optional[int] = None) -> Tuple[str, Optional[Image.Image]]:
         if pil_images:
             contents = []
             contents.extend(pil_images)
             contents.append(prompt)
-            response = _google_generate_content(api_key=api_key, model=model, contents=contents)
+            response = _google_generate_content(api_key=api_key, model=model, contents=contents, max_tokens=max_tokens)
         else:
-            response = _google_generate_content(api_key=api_key, model=model, contents=prompt)
+            response = _google_generate_content(api_key=api_key, model=model, contents=prompt, max_tokens=max_tokens)
         image_out = None
         txt = None
         if isinstance(response, dict):
@@ -891,7 +894,7 @@ class VRGDG_LLM_Multi:
             return "Image generated.", image_out
         raise Exception("Empty Google response")
 
-    def _call_apifreellm(self, api_key: str, model: str, prompt: str) -> Tuple[str, Optional[Image.Image]]:
+    def _call_apifreellm(self, api_key: str, model: str, prompt: str, max_tokens: Optional[int] = None) -> Tuple[str, Optional[Image.Image]]:
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
@@ -899,6 +902,8 @@ class VRGDG_LLM_Multi:
         payload = {"message": prompt}
         if model.strip():
             payload["model"] = model.strip()
+        if max_tokens is not None:
+            payload["max_tokens"] = int(max_tokens)
 
         data = self._post_json("https://apifreellm.com/api/v1/chat", headers, payload)
 
@@ -933,6 +938,7 @@ class VRGDG_LLM_Multi:
         image2: Optional[torch.Tensor] = None,
         image3: Optional[torch.Tensor] = None,
         image4: Optional[torch.Tensor] = None,
+        max_tokens: Optional[int] = None,
     ) -> Tuple[str, str, str, str, torch.Tensor]:
         if not api_key.strip():
             raise Exception("API key missing")
@@ -956,6 +962,7 @@ class VRGDG_LLM_Multi:
                         chosen_model,
                         prompt,
                         pil_images,
+                        max_tokens=max_tokens,
                     )
             elif provider == "grok":
                 text, image_out = self._call_openai_compatible(
@@ -964,6 +971,7 @@ class VRGDG_LLM_Multi:
                     chosen_model,
                     prompt,
                     pil_images,
+                    max_tokens=max_tokens,
                 )
             elif provider == "deepseek":
                 text, image_out = self._call_openai_compatible(
@@ -972,6 +980,7 @@ class VRGDG_LLM_Multi:
                     chosen_model,
                     prompt,
                     pil_images,
+                    max_tokens=max_tokens,
                 )
             elif provider == "openrouter":
                 text, image_out = self._call_openai_compatible(
@@ -981,13 +990,14 @@ class VRGDG_LLM_Multi:
                     prompt,
                     pil_images,
                     extra_headers={"HTTP-Referer": "https://localhost", "X-Title": "VRGDG_LLM_Multi"},
+                    max_tokens=max_tokens,
                 )
             elif provider == "anthropic":
-                text, image_out = self._call_anthropic(api_key, chosen_model, prompt, pil_images)
+                text, image_out = self._call_anthropic(api_key, chosen_model, prompt, pil_images, max_tokens=max_tokens)
             elif provider == "google":
-                text, image_out = self._call_google(api_key, chosen_model, prompt, pil_images)
+                text, image_out = self._call_google(api_key, chosen_model, prompt, pil_images, max_tokens=max_tokens)
             elif provider == "apifreellm":
-                text, image_out = self._call_apifreellm(api_key, chosen_model, prompt)
+                text, image_out = self._call_apifreellm(api_key, chosen_model, prompt, max_tokens=max_tokens)
             else:
                 raise Exception(f"Unsupported provider: {provider}")
             status = "ok"

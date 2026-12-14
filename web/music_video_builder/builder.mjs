@@ -11,6 +11,7 @@ import { normalizeOverlayLayerTrack } from "./overlay_layers.mjs";
 import "./styles.mjs";
 import {
   DEFAULT_SCENE_RENDER_WAIT_HOURS,
+  getBuilderSessionSaveRevision,
   getJson,
   makeEditorImageUrl,
   makeImageViewUrl,
@@ -108,6 +109,7 @@ import { createProjectFiles, wireContextFileInputs } from "./project_files.mjs";
 import { createLyricCues } from "./lyric_cues.mjs";
 import { applyLyricSectionsFromReferenceText, createLyricTranscription } from "./lyric_transcription.mjs";
 import { applyTimingWithSaveBoundary, buildAppliedState, normalizeTimingStemSettings, openTimingStemsPanel, timingStemsNextOverlays } from "./timing_stems.mjs";
+import { scenePlannerApplyCommitPayload } from "./scene_planner.mjs";
 import { createImageGeneration, zEnhancePayloadFromSettings } from "./image_generation.mjs";
 import { captureVideoFrameDataUrl, createTimelineActions, parseBulkTimeValue } from "./timeline_actions.mjs";
 import { createProjectActions } from "./project_actions.mjs";
@@ -2191,6 +2193,99 @@ export function openBuilder(node, options = {}) {
     });
     return timingStemSettingsSaveChain;
   };
+  const applyScenePlan = async ({ plan, guidance = "", useBeats = true } = {}) => {
+    const planId = String(plan?.plan_id || "");
+    if (!planId) throw new Error("There is no scene plan to apply.");
+    const projectFolder = activeProjectFolderForSave?.() || state.projectFolder || projectInput.value || "";
+    if (!projectFolder) throw new Error("Create or load a project before applying a scene plan.");
+    await whenBuilderSessionSavesIdle();
+    const baseRevision = Number(getBuilderSessionSaveRevision());
+    if (!Number.isInteger(baseRevision) || baseRevision < 0) throw new Error("Save the project before applying a scene plan.");
+    const plannerBase = "/vrgdg/music_builder/timing_stems/planner";
+    const preview = await postJson(`${plannerBase}/apply_preview`, {
+      project_folder: projectFolder, plan_id: planId, expected_save_revision: baseRevision,
+      guidance: String(guidance || ""), use_beats: Boolean(useBeats),
+    }, 60000);
+    const confirmation = preview?.confirmation && typeof preview.confirmation === "object" ? preview.confirmation : {};
+    const applied = await postJson(`${plannerBase}/apply`, {
+      project_folder: projectFolder, plan_id: planId,
+      plan_hash: String(plan?.hashes?.plan_hash || ""),
+      source_snapshot_hash: String(plan?.hashes?.source_snapshot_hash || ""),
+      planning_input_hash: String(plan?.hashes?.planning_input_hash || ""),
+      expected_save_revision: baseRevision, confirm: true,
+      acknowledge_replace: confirmation.acknowledge_replace === true,
+      acknowledge_overlays: confirmation.acknowledge_overlays === true,
+      guidance: String(guidance || ""), use_beats: Boolean(useBeats),
+    }, 120000);
+    const scenes = Array.isArray(applied?.scenes) ? applied.scenes : [];
+    if (!scenes.length || (Number(applied.scene_count) && Number(applied.scene_count) !== scenes.length)) throw new Error("The apply response has invalid compiled scenes.");
+    const applyToken = String(applied.apply_token || "");
+    if (!applyToken) throw new Error("The apply response did not include a one-time commit token.");
+    const cloneForApply = (value) => {
+      try { return typeof structuredClone === "function" ? structuredClone(value) : JSON.parse(JSON.stringify(value)); }
+      catch { return value; }
+    };
+    const compiledSegments = scenes.map((scene) => ensureSegmentRuntimeFields(cloneForApply(scene)));
+    const expectedSceneCount = Number(applied.scene_count || compiledSegments.length);
+    let savedRevision = baseRevision;
+    const snapshot = {
+      segments: cloneForApply(state.segments),
+      overlaySegments: cloneForApply(state.overlaySegments),
+      overlayTrack: cloneForApply(state.overlayTrack),
+      overlayLayerTrack: cloneForApply(state.overlayLayerTrack),
+      overlayLayers: cloneForApply(state.overlayLayers),
+      timingFrozen: state.timingFrozen, srtMode: state.srtMode, srtPath: state.srtPath,
+      activeId: state.activeId, activeTrack: state.activeTrack, duration: state.duration,
+      showTimelineLyricNotes: state.showTimelineLyricNotes,
+    };
+    const restoreSnapshot = () => {
+      state.segments = snapshot.segments;
+      state.overlaySegments = snapshot.overlaySegments;
+      state.overlayTrack = snapshot.overlayTrack;
+      state.overlayLayerTrack = snapshot.overlayLayerTrack;
+      state.overlayLayers = snapshot.overlayLayers;
+      state.timingFrozen = snapshot.timingFrozen;
+      state.srtMode = snapshot.srtMode;
+      state.srtPath = snapshot.srtPath;
+      state.activeId = snapshot.activeId;
+      state.activeTrack = snapshot.activeTrack;
+      state.duration = snapshot.duration;
+      state.showTimelineLyricNotes = snapshot.showTimelineLyricNotes;
+      syncOverlayTrackControls(); syncLyricNoteControls(); syncInspector(); render();
+    };
+    return applyTimingWithSaveBoundary({
+      expectedSceneCount,
+      applyState: () => {
+        pushHistory();
+        state.segments = compiledSegments;
+        state.overlaySegments = [];
+        state.overlayTrack = normalizeOverlayTrackState();
+        state.overlayLayerTrack = normalizeOverlayLayerTrack({ enabled: false });
+        state.overlayLayers = [];
+        state.timingFrozen = true; state.srtMode = true; state.showTimelineLyricNotes = true;
+        state.activeTrack = "base"; state.activeId = state.segments[0]?.id || state.activeId;
+        state.duration = Math.max(Number(state.duration || 0), ...state.segments.map((segment) => Number(segment.end || 0)));
+        syncOverlayTrackControls(); syncLyricNoteControls(); syncInspector(); render();
+        return { sceneCount: expectedSceneCount };
+      },
+      restoreState: restoreSnapshot,
+      saveSession: async () => {
+        const saved = await saveSession({ quiet: true, throwOnError: true, deferDerived: true });
+        const revision = Number(saved?.session?.builder_save_revision ?? getBuilderSessionSaveRevision());
+        if (Number.isInteger(revision) && revision > 0) savedRevision = revision;
+        return saved;
+      },
+      commitSrt: async () => postJson(`${plannerBase}/apply_commit`, scenePlannerApplyCommitPayload({
+        projectFolder, planId, planHash: String(applied.plan_hash || plan?.hashes?.plan_hash || ""),
+        applyToken, expectedSaveRevision: savedRevision, guidance: String(guidance || ""), useBeats: Boolean(useBeats),
+      }), 120000),
+      rollbackSession: async () => {
+        try { await saveSession({ quiet: true, throwOnError: true, deferDerived: true }); return ""; }
+        catch (error) { return String(error?.message || error); }
+      },
+      onCommitted: (committed) => { state.srtPath = committed?.srt_path || state.srtPath; setWidgetValue(node, "srt_path", state.srtPath); },
+    });
+  };
   const openTimingStemsModal = () => openTimingStemsPanel({
     projectFolder: () => activeProjectFolderForSave?.() || projectInput.value || state.projectFolder || "",
     settings: state.timingStemSettings,
@@ -2323,11 +2418,13 @@ export function openBuilder(node, options = {}) {
   });
 
   const { openLyricMappingWorkflowModal } = createLyricMapping({
-    activeSegment, allEditableSegments, applyIngredientsReferenceMappings, applyLyricMapperToSegments,
-    audioInput, autoSaveSessionQuiet, createScenesFromTimestampedLyrics, currentVideoMode,
+    activeProjectFolderForSave, activeSegment, allEditableSegments, applyIngredientsReferenceMappings,
+    applyLyricMapperToSegments, applyScenePlan, audioInput, autoSaveSessionQuiet,
+    createScenesFromTimestampedLyrics, currentVideoMode, getBuilderSaveRevision: getBuilderSessionSaveRevision,
     openLyricReviewModal, projectSrtFileInput, pushHistory, referenceBuilderSubjectChoices, render,
     saveSession, sceneDisplayName, state, syncIngredientsSceneMapFromSubjectMappings, syncInspector,
     syncLyricMapperFromSegments, syncLyricNoteControls, timelineDuration, transcribeLyricsForTimeline,
+    waitForSaveIdle: whenBuilderSessionSavesIdle,
   });
 
   const {

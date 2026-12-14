@@ -38,6 +38,26 @@ def _openai_json_schema_format(json_schema):
 # Room left in the context window for the chat template around the prompt.
 _CONTEXT_TEMPLATE_MARGIN_TOKENS = 64
 _MIN_OUTPUT_TOKENS = 256
+# Ergo-style own_server reasoning models spend completion tokens on hidden reasoning before they
+# emit any JSON. A cut-ID-only planner reply is tiny (tens of tokens), so own_server planning
+# requests reserve explicit reasoning headroom on top of the exact JSON budget. It is an upper
+# bound: preflight measures it and it is sent as max_tokens, never lowered and never retried.
+# Other runner types do not get this reserve.
+OWN_SERVER_REASONING_RESERVE_TOKENS = 32768
+# Some own_server models advertise native tool calling but not JSON mode (Ergo: json_mode=false,
+# native_tools=true). The strict planner then uses a required function call instead of
+# response_format, and the adapter reads the function arguments as the JSON reply.
+OWN_SERVER_PLANNER_TOOL_NAME = "select_scene_cuts"
+OWN_SERVER_PLANNER_TOOL_DESCRIPTION = (
+    "Return the ordered legal cut IDs that define the scene boundaries. Use only cut_id values "
+    "from the supplied legal cut catalog."
+)
+
+
+class OwnServerToolCallError(ValueError):
+    """The own_server reply did not contain exactly one valid planner function call."""
+
+
 # Gemma Local fails with a smaller window, so its context and output limits never go below this.
 GEMMA_LOCAL_MIN_TOKENS = 16384
 
@@ -59,6 +79,360 @@ def _fit_output_to_context(max_new_tokens, prompt_tokens, context_limit, runner_
         print(f"[VRGDG LLM] output limit lowered from {max_new_tokens} to {available} tokens so the prompt fits the {context_limit}-token {runner_label} context.")
         return available
     return max_new_tokens
+
+
+class BuilderContextOverflow(ValueError):
+    """The measured planner prompt + required output budget does not fit the runner context."""
+
+    def __init__(
+        self,
+        message,
+        *,
+        prompt_tokens,
+        required_output_tokens,
+        context_limit,
+        runner_label,
+        measurement_method="",
+        output_limit=None,
+        response_json_tokens=None,
+        reasoning_reserve_tokens=0,
+    ):
+        super().__init__(message)
+        self.prompt_tokens = int(prompt_tokens)
+        self.required_output_tokens = int(required_output_tokens)
+        self.context_limit = None if context_limit is None else int(context_limit)
+        self.runner_label = str(runner_label)
+        self.measurement_method = str(measurement_method)
+        self.output_limit = None if output_limit is None else int(output_limit)
+        self.response_json_tokens = (
+            int(required_output_tokens) if response_json_tokens is None else int(response_json_tokens)
+        )
+        self.reasoning_reserve_tokens = int(reasoning_reserve_tokens)
+
+
+def _preflight_measurement(
+    runner,
+    prompt_tokens,
+    required_output_tokens,
+    context_limit,
+    measurement_method,
+    output_limit=None,
+    *,
+    response_json_tokens=None,
+    reasoning_reserve_tokens=0,
+):
+    return {
+        "runner": str(runner),
+        "prompt_tokens": int(prompt_tokens),
+        "response_json_tokens": (
+            int(required_output_tokens) if response_json_tokens is None else int(response_json_tokens)
+        ),
+        "reasoning_reserve_tokens": int(reasoning_reserve_tokens),
+        "required_output_tokens": int(required_output_tokens),
+        "context_limit": None if context_limit is None else int(context_limit),
+        "measurement_method": str(measurement_method),
+        "output_limit": None if output_limit is None else int(output_limit),
+        "fits": True,
+    }
+
+
+def planner_runner_budget(payload, required_output_tokens):
+    """Combine the exact planner JSON budget with any runner-specific reasoning reserve.
+
+    ``required_output_tokens`` is the exact serialized cut-ID JSON budget. Only the own_server
+    runner adds ``OWN_SERVER_REASONING_RESERVE_TOKENS``, because reasoning models consume
+    completion tokens before emitting any JSON. Every other runner keeps the exact budget.
+    """
+    json_tokens = max(0, int(required_output_tokens))
+    runner = _llm_runner_from_payload(payload)
+    reserve = OWN_SERVER_REASONING_RESERVE_TOKENS if runner == "own_server" else 0
+    return {
+        "runner": runner,
+        "response_json_tokens": json_tokens,
+        "reasoning_reserve_tokens": reserve,
+        "required_output_tokens": json_tokens + reserve,
+    }
+
+
+def _raise_if_overflow(measurement, runner_label):
+    prompt_tokens = int(measurement["prompt_tokens"])
+    required = int(measurement["required_output_tokens"])
+    context_limit = measurement.get("context_limit")
+    output_limit = measurement.get("output_limit")
+    if context_limit is not None and prompt_tokens + required + _CONTEXT_TEMPLATE_MARGIN_TOKENS > int(context_limit):
+        raise BuilderContextOverflow(
+            f"The planner prompt needs about {prompt_tokens} prompt tokens plus a {required}-token response "
+            f"budget ({prompt_tokens + required + _CONTEXT_TEMPLATE_MARGIN_TOKENS} including the template margin), "
+            f"which exceeds the {context_limit}-token {runner_label} context window. "
+            "Raise the runner context or shorten the optional guidance; nothing was truncated.",
+            prompt_tokens=prompt_tokens,
+            required_output_tokens=required,
+            context_limit=context_limit,
+            runner_label=runner_label,
+            measurement_method=measurement.get("measurement_method", ""),
+            output_limit=output_limit,
+            response_json_tokens=measurement.get("response_json_tokens"),
+            reasoning_reserve_tokens=measurement.get("reasoning_reserve_tokens", 0),
+        )
+    if output_limit is not None and required > int(output_limit):
+        raise BuilderContextOverflow(
+            f"The planner requires a {required}-token response budget, but the {runner_label} output limit is "
+            f"{output_limit}. Raise the runner's Maximum output tokens; the budget is never lowered silently.",
+            prompt_tokens=prompt_tokens,
+            required_output_tokens=required,
+            context_limit=context_limit,
+            runner_label=runner_label,
+            measurement_method=measurement.get("measurement_method", ""),
+            output_limit=output_limit,
+            response_json_tokens=measurement.get("response_json_tokens"),
+            reasoning_reserve_tokens=measurement.get("reasoning_reserve_tokens", 0),
+        )
+
+
+def _local_model_load_arguments(payload):
+    runner = _llm_runner_from_payload(payload)
+    label = "Qwen Local" if runner == "qwen_local" else "Gemma"
+    model_file = str(payload.get("model_file", "") or "").strip()
+    if not model_file:
+        raise ValueError(f"Choose a {label} model first.")
+    llm = _builder_local_llm(payload)
+    model_file = _builder_local_model_file(payload, model_file)
+    model_path = llm._resolve_dropdown_path(model_file, llm.MISSING_MODEL_OPTION)
+    n_ctx = int(payload.get("n_ctx") or 8000)
+    if runner == "builtin":
+        n_ctx = _gemma_local_context_limit(payload)
+    return {
+        "runner": runner,
+        "label": label,
+        "llm": llm,
+        "model_path": model_path,
+        "n_ctx": n_ctx,
+        "n_gpu_layers": int(payload.get("n_gpu_layers") or 99),
+        "n_threads": int(payload.get("n_threads") or 8),
+        "chat_format": str(payload.get("chat_format", "") or "").strip(),
+        "unload_after": bool(payload.get("unload_after", True)),
+    }
+
+
+def _load_local_for_preflight(
+    payload,
+    instruction_text,
+    required_output_tokens,
+    *,
+    response_json_tokens=None,
+    reasoning_reserve_tokens=0,
+):
+    arguments = _local_model_load_arguments(payload)
+    llm = arguments["llm"]
+    model = llm._load_gguf_model(
+        model_path=arguments["model_path"],
+        n_ctx=arguments["n_ctx"],
+        n_gpu_layers=arguments["n_gpu_layers"],
+        n_threads=arguments["n_threads"],
+        chat_format=arguments["chat_format"],
+    )
+    prompt_tokens = len(model.tokenize(str(instruction_text or "").encode("utf-8")))
+    try:
+        context_limit = int(model.n_ctx())
+    except Exception:
+        context_limit = int(arguments["n_ctx"])
+    output_limit = _runner_output_token_limit(payload, required_output_tokens)
+    measurement = _preflight_measurement(
+        arguments["runner"],
+        prompt_tokens,
+        required_output_tokens,
+        context_limit,
+        "tokenizer",
+        output_limit,
+        response_json_tokens=response_json_tokens,
+        reasoning_reserve_tokens=reasoning_reserve_tokens,
+    )
+    return measurement, model, arguments
+
+
+def _unload_local_preflight(arguments, unload=True):
+    if not unload or not arguments.get("unload_after"):
+        return
+    llm = arguments["llm"]
+    llm._unload_gguf_model(
+        model_path=arguments["model_path"],
+        n_ctx=arguments["n_ctx"],
+        n_gpu_layers=arguments["n_gpu_layers"],
+        n_threads=arguments["n_threads"],
+        chat_format=arguments["chat_format"],
+        mmproj_path="",
+    )
+    try:
+        from .cache import _clear_vrgdg_llm_caches
+
+        _clear_vrgdg_llm_caches(clear_cuda_cache=True, clear_hf_pipeline_cache=False)
+    except Exception:
+        pass
+
+
+def measure_builder_prompt(payload, instruction_text, required_output_tokens):
+    """Measure a planner prompt against the selected runner without making a request.
+
+    ``required_output_tokens`` is the exact cut-ID JSON budget. The measured requirement is that
+    budget plus any runner-specific reasoning reserve (own_server only). GGUF/Qwen local use the
+    loaded model's exact tokenizer and context window. LM Studio, own server and hosted APIs use the
+    documented conservative character estimate; LM Studio also checks its configured input context,
+    own server checks its output limit, and hosted APIs record the estimate without inventing a
+    context limit.
+    """
+    return _measure_builder_prompt_budget(
+        payload,
+        instruction_text,
+        planner_runner_budget(payload, required_output_tokens),
+    )
+
+
+def _measure_builder_prompt_budget(payload, instruction_text, budget):
+    required = int(budget["required_output_tokens"])
+    runner = budget["runner"]
+    budget_fields = {
+        "response_json_tokens": budget["response_json_tokens"],
+        "reasoning_reserve_tokens": budget["reasoning_reserve_tokens"],
+    }
+    if runner in {"builtin", "qwen_local"}:
+        measurement, model, arguments = _load_local_for_preflight(
+            payload,
+            instruction_text,
+            required,
+            **budget_fields,
+        )
+        try:
+            _raise_if_overflow(measurement, f"{arguments['label']} GGUF model")
+        finally:
+            _unload_local_preflight(arguments, unload=True)
+        return measurement
+    prompt_tokens = _estimate_prompt_tokens(instruction_text)
+    if runner == "lm_studio":
+        context_limit = _lm_studio_context_limit(payload)
+        output_limit = _runner_output_token_limit(payload, required)
+        measurement = _preflight_measurement(
+            runner, prompt_tokens, required, context_limit, "estimate", output_limit, **budget_fields
+        )
+    elif runner == "own_server":
+        output_limit = _runner_output_token_limit(payload, required)
+        measurement = _preflight_measurement(
+            runner, prompt_tokens, required, None, "estimate", output_limit, **budget_fields
+        )
+    else:
+        measurement = _preflight_measurement(
+            runner, prompt_tokens, required, None, "estimate", None, **budget_fields
+        )
+    _raise_if_overflow(measurement, _llm_runner_display_name(payload))
+    return measurement
+
+
+def _clean_preflighted_text(text, structured=False):
+    if structured:
+        return str(text or "").strip()
+    return _clean_lm_studio_plain_text(text)
+
+
+def run_builder_text_llm_preflighted(
+    payload,
+    instruction_text,
+    required_output_tokens,
+    *,
+    temperature=0.4,
+    top_p=0.95,
+    label="Scene Planner",
+    preserve_paragraphs=True,
+    json_schema=None,
+    **kwargs,
+):
+    """Strict planner request: measure first, require the full budget, make at most one request.
+
+    The output budget is passed exactly; no prompt truncation, chunking, output lowering or
+    context-overflow retry occurs. Provider overflow is surfaced as an error.
+    """
+    budget = planner_runner_budget(payload, required_output_tokens)
+    required = int(budget["required_output_tokens"])
+    runner = budget["runner"]
+    budget_fields = {
+        "response_json_tokens": budget["response_json_tokens"],
+        "reasoning_reserve_tokens": budget["reasoning_reserve_tokens"],
+    }
+    structured = bool(json_schema) and _runner_supports_json_schema(payload)
+    if runner in {"builtin", "qwen_local"}:
+        measurement, model, arguments = _load_local_for_preflight(
+            payload,
+            instruction_text,
+            required,
+            **budget_fields,
+        )
+        try:
+            _raise_if_overflow(measurement, f"{arguments['label']} GGUF model")
+            text = arguments["llm"]._run_gguf_text_pipeline(
+                model=model,
+                instruction_text=instruction_text,
+                temperature=float(temperature),
+                top_p=float(top_p),
+                max_new_tokens=required,
+                seed=int(payload.get("seed")) if payload.get("seed") is not None else None,
+                json_schema=json_schema if structured else None,
+            )
+            return _clean_preflighted_text(text, structured), {
+                "runner": runner,
+                "used_model": arguments["model_path"],
+                "unloaded": arguments["unload_after"],
+                "measurement": measurement,
+                "preflight": measurement,
+            }
+        finally:
+            _unload_local_preflight(arguments, unload=True)
+
+    measurement = _measure_builder_prompt_budget(payload, instruction_text, budget)
+    if runner == "lm_studio":
+        if structured:
+            text = _run_lm_studio_structured(
+                payload,
+                instruction_text,
+                json_schema,
+                temperature=temperature,
+                top_p=top_p,
+                max_new_tokens=required,
+            )
+        else:
+            text = _run_lm_studio_text(
+                payload,
+                instruction_text,
+                temperature=temperature,
+                top_p=top_p,
+                max_new_tokens=required,
+            )
+        return _clean_preflighted_text(text, structured), {
+            "runner": runner,
+            "used_model": str(payload.get("lmstudio_model") or "").strip(),
+            "unloaded": False,
+            "measurement": measurement,
+            "preflight": measurement,
+        }
+    if runner == "own_server":
+        text, info = _run_own_server_chat(
+            payload,
+            instruction_text,
+            temperature=temperature,
+            top_p=top_p,
+            max_new_tokens=required,
+            json_schema=json_schema if structured else None,
+            retry_on_overflow=False,
+            planner_tool=structured,
+        )
+        info = dict(info or {})
+        info["measurement"] = measurement
+        info["preflight"] = measurement
+        return _clean_preflighted_text(text, structured), info
+    if runner == "llm_api":
+        text, info = _run_llm_api_text(payload, instruction_text, max_new_tokens=required)
+        info = dict(info or {})
+        info["measurement"] = measurement
+        info["preflight"] = measurement
+        return _clean_preflighted_text(text, structured), info
+    raise ValueError(f"Unsupported planner runner: {runner}")
 
 
 def _llm_multi_choices():
@@ -337,6 +711,74 @@ def _own_server_message_text(data):
     return ""
 
 
+def _own_server_arguments_text(value, label="function call arguments"):
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned:
+            raise OwnServerToolCallError(f"The own server {label} are empty.")
+        try:
+            json.loads(cleaned)
+        except (TypeError, ValueError) as exc:
+            raise OwnServerToolCallError(f"The own server {label} are not valid JSON: {exc}") from exc
+        return cleaned
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    raise OwnServerToolCallError(
+        f"The own server {label} must be a JSON string or object; found {type(value).__name__}."
+    )
+
+
+def _own_server_tool_arguments(data, tool_name=OWN_SERVER_PLANNER_TOOL_NAME):
+    """Extract the required planner function call from either OpenAI tool-call form.
+
+    Accepts ``message.tool_calls[0].function`` and the legacy ``message.function_call``; arguments
+    may be a JSON string or an object. The content field is never used as a fallback. Exactly one
+    call for ``tool_name`` is required; byte-identical duplicates are tolerated, conflicting calls
+    or any other tool name raise ``OwnServerToolCallError``.
+    """
+    if not isinstance(data, dict):
+        raise OwnServerToolCallError("The own server reply is not a JSON object.")
+    choices = data.get("choices")
+    message = {}
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        message = choices[0].get("message") if isinstance(choices[0].get("message"), dict) else {}
+    calls = []
+    tool_calls = message.get("tool_calls")
+    if tool_calls is not None:
+        if not isinstance(tool_calls, list):
+            raise OwnServerToolCallError("The own server tool_calls field is not a list.")
+        for index, call in enumerate(tool_calls):
+            if not isinstance(call, dict):
+                raise OwnServerToolCallError(f"The own server tool_calls[{index}] is not an object.")
+            function = call.get("function")
+            if not isinstance(function, dict):
+                raise OwnServerToolCallError(f"The own server tool_calls[{index}] has no function object.")
+            calls.append(function)
+    function_call = message.get("function_call")
+    if function_call is not None:
+        if not isinstance(function_call, dict):
+            raise OwnServerToolCallError("The own server function_call field is not an object.")
+        calls.append(function_call)
+    if not calls:
+        raise OwnServerToolCallError(
+            f"The own server reply has no function call; expected the {tool_name!r} tool."
+        )
+    names = [str(call.get("name") or "") for call in calls]
+    wrong = sorted({name or "(missing)" for name in names if name != tool_name})
+    if wrong:
+        raise OwnServerToolCallError(
+            f"The own server called the wrong function {wrong}; expected {tool_name!r}."
+        )
+    arguments = [_own_server_arguments_text(call.get("arguments")) for call in calls]
+    unique = sorted(set(arguments))
+    if len(unique) > 1:
+        raise OwnServerToolCallError(
+            "The own server returned multiple conflicting "
+            f"{tool_name!r} function calls; exactly one is required."
+        )
+    return unique[0]
+
+
 def _own_server_chat_messages(instruction_text, pil_images=None):
     images = [image for image in list(pil_images or []) if image is not None]
     if not images:
@@ -352,7 +794,17 @@ def _own_server_chat_messages(instruction_text, pil_images=None):
     return [{"role": "user", "content": content}]
 
 
-def _run_own_server_chat(payload, instruction_text, pil_images=None, temperature=0.6, top_p=0.95, max_new_tokens=1200, json_schema=None):
+def _run_own_server_chat(
+    payload,
+    instruction_text,
+    pil_images=None,
+    temperature=0.6,
+    top_p=0.95,
+    max_new_tokens=1200,
+    json_schema=None,
+    retry_on_overflow=True,
+    planner_tool=False,
+):
     v1_root = _own_server_v1_root(
         payload.get("own_server_url") or payload.get("base_url") or _OWN_SERVER_DEFAULT_BASE_URL
     )
@@ -365,14 +817,34 @@ def _run_own_server_chat(payload, instruction_text, pil_images=None, temperature
         "temperature": float(temperature),
         "top_p": float(top_p),
         "stream": False,
-        "max_tokens": int(_runner_output_token_limit(payload, max_new_tokens)),
+        # Strict planner mode (retry_on_overflow=False) gets the measured required response budget
+        # exactly; normal callers keep their configured output limit behavior.
+        "max_tokens": int(max_new_tokens) if not retry_on_overflow else int(_runner_output_token_limit(payload, max_new_tokens)),
     }
-    if json_schema:
+    if planner_tool and json_schema:
+        # Native tool calling for models without JSON mode. response_format is deliberately absent.
+        body["tools"] = [{
+            "type": "function",
+            "function": {
+                "name": OWN_SERVER_PLANNER_TOOL_NAME,
+                "description": OWN_SERVER_PLANNER_TOOL_DESCRIPTION,
+                "parameters": json_schema,
+            },
+        }]
+        body["tool_choice"] = {
+            "type": "function",
+            "function": {"name": OWN_SERVER_PLANNER_TOOL_NAME},
+        }
+    elif json_schema:
         body["response_format"] = _openai_json_schema_format(json_schema)
     url = f"{v1_root}/chat/completions"
     try:
         data = _own_server_request_json(url, payload, body=body, timeout=_own_server_timeout(payload))
     except RuntimeError as exc:
+        # Strict planner mode passes retry_on_overflow=False: exactly one HTTP/model request, with no
+        # context-overflow retry and no max_tokens -> max_completion_tokens compatibility retry.
+        if not retry_on_overflow:
+            raise
         message = str(exc).lower()
         room = re.search(r"max_tokens \(at most (\d+)", message) or re.search(r"at most (\d+) here", message)
         if "exceeds the context" in message and room:
@@ -390,16 +862,22 @@ def _run_own_server_chat(payload, instruction_text, pil_images=None, temperature
             data = _own_server_request_json(url, payload, body=retry_body, timeout=_own_server_timeout(payload))
         else:
             raise
-    text = _own_server_message_text(data)
-    if not text:
-        raise ValueError("Own server returned empty text.")
-    return text, {
+    info = {
         "runner": "own_server_vision" if pil_images else "own_server",
         "used_provider": "own_server",
         "used_model": model,
         "unloaded": False,
         "base_url": v1_root,
     }
+    if planner_tool:
+        arguments = _own_server_tool_arguments(data, OWN_SERVER_PLANNER_TOOL_NAME)
+        info["response_mode"] = "tool_call"
+        info["tool_name"] = OWN_SERVER_PLANNER_TOOL_NAME
+        return arguments, info
+    text = _own_server_message_text(data)
+    if not text:
+        raise ValueError("Own server returned empty text.")
+    return text, info
 
 
 def _run_own_server_text(payload, instruction_text, temperature=0.6, top_p=0.95, max_new_tokens=1200, json_schema=None):
@@ -785,7 +1263,7 @@ def _run_lm_studio_structured(payload, instruction_text, json_schema, temperatur
     return text
 
 
-def _run_llm_api_text(payload, instruction_text):
+def _run_llm_api_text(payload, instruction_text, max_new_tokens=None):
     try:
         from .api import VRGDG_LLM_Multi
     except Exception as exc:
@@ -807,6 +1285,7 @@ def _run_llm_api_text(payload, instruction_text):
         model=model,
         prompt=str(instruction_text or ""),
         custom_model=custom_model,
+        max_tokens=None if max_new_tokens is None else int(max_new_tokens),
     )
     status = str(status or "").strip()
     if status.lower().startswith("error"):

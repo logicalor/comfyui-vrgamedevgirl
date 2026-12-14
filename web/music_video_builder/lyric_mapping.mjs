@@ -5,13 +5,15 @@ import { applyLyricSectionsFromReferenceText, showTimestampedLyricsHintModal } f
 import { isNoLipSyncSingerChoice } from "./prompt_text.mjs";
 import { normalizeFluxReferenceBuilder, normalizeLyricMapper, splitLyricsToMapperLines } from "./reference_data.mjs";
 import { newSegment } from "./segments.mjs";
+import { createScenePlannerPanel } from "./scene_planner.mjs";
 
 export function createLyricMapping({
-  activeSegment, allEditableSegments, applyIngredientsReferenceMappings, applyLyricMapperToSegments,
-  audioInput, autoSaveSessionQuiet, createScenesFromTimestampedLyrics, currentVideoMode, openLyricReviewModal,
-  projectSrtFileInput, pushHistory, referenceBuilderSubjectChoices, render, saveSession, sceneDisplayName,
-  state, syncIngredientsSceneMapFromSubjectMappings, syncInspector, syncLyricMapperFromSegments,
-  syncLyricNoteControls, timelineDuration, transcribeLyricsForTimeline,
+  activeProjectFolderForSave, activeSegment, allEditableSegments, applyIngredientsReferenceMappings,
+  applyLyricMapperToSegments, applyScenePlan, audioInput, autoSaveSessionQuiet, createScenesFromTimestampedLyrics,
+  currentVideoMode, getBuilderSaveRevision, openLyricReviewModal, projectSrtFileInput, pushHistory,
+  referenceBuilderSubjectChoices, render, saveSession, sceneDisplayName, state,
+  syncIngredientsSceneMapFromSubjectMappings, syncInspector, syncLyricMapperFromSegments,
+  syncLyricNoteControls, timelineDuration, transcribeLyricsForTimeline, waitForSaveIdle,
 }) {
   function openLyricMapperModal() {
     state.lyricMapper = normalizeLyricMapper(state.lyricMapper);
@@ -325,6 +327,24 @@ export function createLyricMapping({
   }
 
   function openLyricMappingWorkflowModal(options = {}) {
+    let scenePlanner = null;
+    const destroyScenePlanner = () => {
+      if (!scenePlanner) return;
+      try { scenePlanner.destroy?.(); } catch { /* already gone */ }
+      scenePlanner = null;
+    };
+    const ensureScenePlanner = () => {
+      if (options.manualOnly) return null;
+      if (!scenePlanner) {
+        scenePlanner = createScenePlannerPanel({
+          projectFolder: activeProjectFolderForSave?.() || state.projectFolder || "",
+          getExpectedSaveRevision: typeof getBuilderSaveRevision === "function" ? getBuilderSaveRevision : () => 0,
+          waitForSaveIdle: typeof waitForSaveIdle === "function" ? waitForSaveIdle : null,
+          onApply: typeof applyScenePlan === "function" ? applyScenePlan : null,
+        });
+      }
+      return scenePlanner;
+    };
     const backdrop = document.createElement("div");
     backdrop.style.cssText = "position:fixed;inset:0;z-index:100006;background:rgba(0,0,0,.62);display:flex;align-items:center;justify-content:center;";
     const box = document.createElement("div");
@@ -474,8 +494,33 @@ export function createLyricMapping({
         srtText.style.cssText = "font-size:12px;color:#cbd5e1;line-height:1.45;";
         srtText.textContent = "Use this when you already have an SRT. It creates timeline scenes from the SRT timestamps and fills the Line Notes lane with each subtitle line.";
         const importSrt = makeStepButton("Import SRT File", "primary");
+        srtTitle.textContent = "Option 4: Import SRT file";
         srtCard.append(srtTitle, srtText, importSrt);
-        actions.append(existingCard, timestampCard, srtCard);
+        const approvedCard = document.createElement("div");
+        approvedCard.style.cssText = "border:1px solid #0e7490;border-radius:8px;background:#082f49;padding:12px;display:flex;flex-direction:column;gap:8px;";
+        const approvedTitle = document.createElement("div");
+        approvedTitle.style.cssText = "font-weight:900;color:#cffafe;";
+        approvedTitle.textContent = "Option 3: Approved SRT (Timing Stems)";
+        const approvedText = document.createElement("div");
+        approvedText.style.cssText = "font-size:12px;color:#bae6fd;line-height:1.45;";
+        approvedText.textContent = "Use the approved Timing Stems snapshot. The planner keeps the approved cue/word timing immutable and creates a new contiguous scene timeline for review and explicit apply. This is not an SRT file import.";
+        const openPlanner = makeStepButton("Open Planner Below", "primary");
+        approvedCard.append(approvedTitle, approvedText, openPlanner);
+        approvedCard.dataset.scenePlannerSource = "approved-srt";
+        actions.append(existingCard, timestampCard, approvedCard, srtCard);
+        // The planner needs the full Line Mapping width. It is a sibling below the option cards, not a
+        // child of the narrow Option 3 column, so scene/cue tables and provenance remain readable.
+        const plannerHost = document.createElement("div");
+        plannerHost.dataset.scenePlannerHost = "full-width";
+        plannerHost.style.cssText = "width:100%;min-width:0;display:flex;flex-direction:column;gap:8px;margin-top:12px;";
+        const planner = ensureScenePlanner();
+        if (planner) plannerHost.append(planner.element);
+        openPlanner.onclick = () => {
+          plannerHost.scrollIntoView?.({ block: "start" });
+          const heading = plannerHost.querySelector?.("[data-scene-planner-heading]");
+          heading?.focus?.();
+          if (!heading) plannerHost.focus?.();
+        };
         const utilityActions = document.createElement("div");
         utilityActions.style.cssText = "display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;";
         const showNotes = makeStepButton(state.showTimelineLyricNotes ? "Hide Timeline Line Notes" : "Show Timeline Line Notes");
@@ -502,7 +547,7 @@ export function createLyricMapping({
           autoSaveSessionQuiet(state.showTimelineLyricNotes ? "timeline line notes shown" : "timeline line notes hidden");
         };
         utilityActions.append(showNotes, hint);
-        pane.append(title, copy, actions, utilityActions);
+        pane.append(title, copy, actions, plannerHost, utilityActions);
       } else if (id === "review") {
         const title = document.createElement("div");
         title.style.cssText = "font-size:15px;font-weight:900;color:#cffafe;margin-bottom:8px;";
@@ -675,6 +720,7 @@ export function createLyricMapping({
     const closeModal = () => {
       window.removeEventListener("keydown", onLyricMappingKeydown, true);
       manualTimingAudio?.pause?.();
+      destroyScenePlanner();
       backdrop.remove();
       options.onClose?.();
     };

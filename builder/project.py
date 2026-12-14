@@ -8,18 +8,15 @@ import shutil
 import time
 import tempfile
 import zipfile
-import threading
 import folder_paths
 from ..core.atomic_write import atomic_write_json, atomic_write_text
 from ..minimax.latent_manager import SceneLatentManager
+from .save_lock import BUILDER_SAVE_LOCK as _BUILDER_SAVE_LOCK
 
 from .paths import _context_folder, _copy_file_if_exists, _default_project_folder, _images_folder, _global_llm_keys_path, _global_llm_runner_path, _is_internal_approved_image_path, _model_defaults_path, _newest_file, _prompts_folder, _render_logs_folder, _resolve_existing_file, _safe_project_name, _scene_notes_path, _scene_preview_folder, _session_path, _unique_folder_path, _vrgdg_textfile_path
 from .audio import _convert_audio_to_wav, _segments_to_srt, _srt_path
 from .media import _scene_image_path
 from .project_copy import _apply_branch_keep_to_session, _assign_overlay_scene_numbers, _copy_project_tree, _copy_session_assets_to_project, _normalize_branch_keep, _overlay_scene_number, _project_rebased_path, _prune_unkept_project_folders, _rebase_project_owned_paths, _relocate_external_minimax_stage_media, _resolve_project_asset_path, _snapshot_project_assets
-
-
-_BUILDER_SAVE_LOCK = threading.RLock()
 
 
 def _default_context_paths():
@@ -307,7 +304,7 @@ def _save_builder_project_as(payload):
     }
     session["revision"] = 1
     atomic_write_json(_session_path(target), session)
-    atomic_write_text(_srt_path(target), _segments_to_srt(segments))
+    atomic_write_text(_srt_path(target), _segments_to_srt(segments, respect_scene_plan=True))
     scene_notes_path = _write_scene_notes_json(target, segments)
     if keep.get("mappings"):
         _save_reference_descriptions(target, session)
@@ -1375,7 +1372,7 @@ def _save_builder_session_unlocked(payload):
     lyric_mapper = session.get("lyric_mapper") if isinstance(session.get("lyric_mapper"), dict) else {}
     full_lyrics_path = _save_canonical_full_lyrics(project_folder, lyric_mapper.get("source_text"))
 
-    srt_text = _segments_to_srt(segments)
+    srt_text = _segments_to_srt(segments, respect_scene_plan=True)
     _backup_session_file(project_folder)
     atomic_write_text(_srt_path(project_folder), srt_text)
     context_paths = _save_project_context_files(project_folder, session)

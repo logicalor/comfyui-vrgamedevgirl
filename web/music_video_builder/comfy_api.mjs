@@ -165,6 +165,10 @@ export function syncBuilderSessionSaveRevision(revision) {
   builderSessionSaveRevision = Math.max(builderSessionSaveRevision, Number(revision || 0) || 0);
 }
 
+export function getBuilderSessionSaveRevision() {
+  return builderSessionSaveRevision;
+}
+
 export const GEMMA_VIDEO_PROMPT_TIMEOUT_MS = 600000;
 export const GEMMA_VIDEO_ENHANCE_TIMEOUT_MS = 300000;
 

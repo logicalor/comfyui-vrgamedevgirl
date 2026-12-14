@@ -101,6 +101,75 @@ export function isBackupSceneVideoPath(path) {
   return mediaPathKey(path).includes("/rendered_scene_videos_backup/");
 }
 
+// One lyric cue map entry with the planner's additive provenance preserved. Consumers that only know
+// the older seconds fields still work; the compiled-plan fingerprint needs the exact microsecond and
+// source fields, so they are carried through untouched.
+export function normalizeLyricCueMapEntry(cue) {
+  const type = ["instrumental", "vocal"].includes(String(cue?.type || "").trim()) ? String(cue.type).trim() : "vocal";
+  const cueTime = (value) => value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value))
+    ? Math.max(0, Number(value))
+    : null;
+  const cueTimeUs = (value) => Number.isInteger(value) && value >= 0 ? value : null;
+  const mapped = {
+    type,
+    text: String(cue?.text || "").trim(),
+    action_note: String(cue?.action_note || cue?.actionNote || cue?.note || "").trim(),
+    singer_id: String(cue?.singer_id || cue?.singerId || cue?.subject_id || cue?.subjectId || "").trim(),
+    singer_name: String(cue?.singer_name || cue?.singerName || cue?.name || "").trim(),
+    start: cueTime(cue?.start),
+    end: cueTime(cue?.end),
+    vocal_start: type === "vocal" ? cueTime(cue?.vocal_start) : null,
+    vocal_end: type === "vocal" ? cueTime(cue?.vocal_end) : null,
+  };
+  for (const key of ["start_us", "end_us", "vocal_start_us", "vocal_end_us"]) {
+    if (cueTimeUs(cue?.[key]) !== null) mapped[key] = cue[key];
+  }
+  if (cue?.source_cue_id) mapped.source_cue_id = String(cue.source_cue_id);
+  if (cue?.source_fragment_id) mapped.source_fragment_id = String(cue.source_fragment_id);
+  if (Array.isArray(cue?.source_word_ids) && cue.source_word_ids.length) {
+    mapped.source_word_ids = cue.source_word_ids.map((value) => String(value));
+  }
+  if (Array.isArray(cue?.words)) {
+    mapped.words = cue.words
+      .filter((word) => word && typeof word === "object")
+      .map((word) => {
+        const wordTime = (value) => value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value))
+          ? Math.max(0, Number(value))
+          : null;
+        const wordUs = (value) => Number.isInteger(value) && value >= 0 ? value : null;
+        const entry = {
+          source_word_id: String(word.source_word_id || word.id || ""),
+          text: String(word.text || "").trim(),
+          start: wordTime(word.start),
+          end: wordTime(word.end),
+        };
+        for (const key of ["start_us", "end_us"]) {
+          if (wordUs(word?.[key]) !== null) entry[key] = word[key];
+        }
+        return entry;
+      });
+  }
+  return mapped;
+}
+
+// Planner instrumental scenes carry no cue map. Preserve their explicit flags and infer them from the
+// canonical marker for older sessions, without changing unrelated no-lip-sync scenes.
+export function normalizeSegmentInstrumentalFields(segment) {
+  if (!segment) return segment;
+  const marker = isInstrumentalLyricText(segment.lyric_text);
+  if (!segment.lyric_no_lip_sync && marker) segment.lyric_no_lip_sync = true;
+  segment.lyric_no_lip_sync = Boolean(segment.lyric_no_lip_sync);
+  segment.lyric_instrumental = Boolean(segment.lyric_instrumental || (segment.lyric_no_lip_sync && marker));
+  return segment;
+}
+
+export function normalizeSegmentLyricCueMap(cueMap) {
+  if (!Array.isArray(cueMap)) return [];
+  return cueMap
+    .map((cue) => normalizeLyricCueMapEntry(cue))
+    .filter((cue) => cue.type === "instrumental" || cue.text || cue.action_note);
+}
+
 export function normalizeSegmentVideoHistory(segment) {
   if (!segment) return [];
   const currentPath = String(segment.video_path || "").trim();
@@ -968,25 +1037,7 @@ export function createTimelineState({
     segment.lyric_performance_mode = ["together", "cue_map"].includes(String(segment.lyric_performance_mode || "").trim())
       ? String(segment.lyric_performance_mode || "").trim()
       : "together";
-    segment.lyric_cue_map = Array.isArray(segment.lyric_cue_map)
-      ? segment.lyric_cue_map.map((cue) => {
-        const type = ["instrumental", "vocal"].includes(String(cue?.type || "").trim()) ? String(cue.type).trim() : "vocal";
-        const cueTime = (value) => value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value))
-          ? Math.max(0, Number(value))
-          : null;
-        return {
-          type,
-          text: String(cue?.text || "").trim(),
-          action_note: String(cue?.action_note || cue?.actionNote || cue?.note || "").trim(),
-          singer_id: String(cue?.singer_id || cue?.singerId || cue?.subject_id || cue?.subjectId || "").trim(),
-          singer_name: String(cue?.singer_name || cue?.singerName || cue?.name || "").trim(),
-          start: cueTime(cue?.start),
-          end: cueTime(cue?.end),
-          vocal_start: type === "vocal" ? cueTime(cue?.vocal_start) : null,
-          vocal_end: type === "vocal" ? cueTime(cue?.vocal_end) : null,
-        };
-      }).filter((cue) => cue.type === "instrumental" || cue.text || cue.action_note)
-      : [];
+    segment.lyric_cue_map = normalizeSegmentLyricCueMap(segment.lyric_cue_map);
     segment.minimax_speaker_assignments = normalizeMiniMaxSpeakerAssignments(
       segment.minimax_speaker_assignments || segment.speaker_assignments || segment.dialogue_cues || [],
     );
@@ -1002,7 +1053,7 @@ export function createTimelineState({
     if (segment.facial_performance == null) segment.facial_performance = "";
     if (segment.facial_performance_custom == null) segment.facial_performance_custom = "";
     if (segment.emotion_expression_tags == null) segment.emotion_expression_tags = "";
-    segment.lyric_no_lip_sync = Boolean(segment.lyric_no_lip_sync);
+    normalizeSegmentInstrumentalFields(segment);
     segment.no_character_present = Boolean(segment.no_character_present || segment.no_subject || segment.no_visible_subject);
     if (segment.timeline_note == null) segment.timeline_note = "";
     if (segment.i2v_notes == null) segment.i2v_notes = "";
