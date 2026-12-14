@@ -1,0 +1,241 @@
+{
+  "schema_version": 1,
+  "provider": {
+    "id": "essentia",
+    "version": "2.1",
+    "code_revision": "REPLACE_WITH_PINNED_WHEEL_SHA256",
+    "code_source": "REPLACE_WITH_PINNED_PYPI_WHEEL_URL"
+  },
+  "execution": {
+    "device": "cpu",
+    "python": "/REPLACE/WITH/ISOLATED/VENV/bin/python",
+    "runner_module": "vrgdg_audio_affect_runner.essentia",
+    "timeout_seconds": 1800
+  },
+  "runner": {
+    "artifacts_root": "../artifacts/essentia",
+    "essentia_package_version": "2.1b6.dev1389",
+    "ensemble_models": ["deam", "emomusic", "muse"],
+    "ensemble_aggregation": "arithmetic_mean_of_per_head_window_means"
+  },
+  "audio": {
+    "input_sample_rate": 16000,
+    "channels": 1,
+    "window_us": 45000000,
+    "hop_us": 5000000,
+    "min_support_us": 5000000
+  },
+  "artifacts": [
+    {
+      "id": "provider-code",
+      "role": "code",
+      "path": "provider-code.whl",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    },
+    {
+      "id": "musicnn-model",
+      "role": "weights",
+      "path": "msd-musicnn-1.pb",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    },
+    {
+      "id": "musicnn-config",
+      "role": "config",
+      "path": "msd-musicnn-1.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    },
+    {
+      "id": "deam-model",
+      "role": "weights",
+      "path": "deam-msd-musicnn-2.pb",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    },
+    {
+      "id": "deam-config",
+      "role": "config",
+      "path": "deam-msd-musicnn-2.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    },
+    {
+      "id": "emomusic-model",
+      "role": "weights",
+      "path": "emomusic-msd-musicnn-2.pb",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    },
+    {
+      "id": "emomusic-config",
+      "role": "config",
+      "path": "emomusic-msd-musicnn-2.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    },
+    {
+      "id": "muse-model",
+      "role": "weights",
+      "path": "muse-msd-musicnn-2.pb",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    },
+    {
+      "id": "muse-config",
+      "role": "config",
+      "path": "muse-msd-musicnn-2.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    },
+    {
+      "id": "models-license",
+      "role": "config",
+      "path": "models-LICENSE.txt",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    },
+    {
+      "id": "essentia-license",
+      "role": "config",
+      "path": "essentia-COPYING.txt",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    }
+  ],
+  "taxonomy": {
+    "path": "essentia.taxonomy.json",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "license_audit": {
+    "audited": false,
+    "auditor": "REPLACE_WITH_AUDITOR",
+    "date": "1970-01-01",
+    "whole_chain": false,
+    "commercial_use": false,
+    "redistribution": true,
+    "entries": [
+      {
+        "component_id": "provider-code",
+        "component": "Essentia TensorFlow wheel",
+        "kind": "code",
+        "spdx": "AGPL-3.0-only",
+        "source": "REPLACE_WITH_PINNED_PYPI_WHEEL_URL",
+        "commercial_use": true,
+        "redistribution": true
+      },
+      {
+        "component_id": "musicnn-model",
+        "component": "Shared MusiCNN weights",
+        "kind": "weights",
+        "spdx": "CC-BY-NC-SA-4.0",
+        "source": "https://essentia.upf.edu/models/feature-extractors/musicnn/msd-musicnn-1.pb",
+        "commercial_use": false,
+        "redistribution": true
+      },
+      {
+        "component_id": "musicnn-config",
+        "component": "Shared MusiCNN metadata",
+        "kind": "config",
+        "spdx": "CC-BY-NC-SA-4.0",
+        "source": "https://essentia.upf.edu/models/feature-extractors/musicnn/msd-musicnn-1.json",
+        "commercial_use": false,
+        "redistribution": true
+      },
+      {
+        "component_id": "deam-model",
+        "component": "DEAM v2 weights",
+        "kind": "weights",
+        "spdx": "CC-BY-NC-SA-4.0",
+        "source": "https://essentia.upf.edu/models/classification-heads/deam/deam-msd-musicnn-2.pb",
+        "commercial_use": false,
+        "redistribution": true
+      },
+      {
+        "component_id": "deam-config",
+        "component": "DEAM v2 metadata",
+        "kind": "config",
+        "spdx": "CC-BY-NC-SA-4.0",
+        "source": "https://essentia.upf.edu/models/classification-heads/deam/deam-msd-musicnn-2.json",
+        "commercial_use": false,
+        "redistribution": true
+      },
+      {
+        "component_id": "emomusic-model",
+        "component": "emoMusic v2 weights",
+        "kind": "weights",
+        "spdx": "CC-BY-NC-SA-4.0",
+        "source": "https://essentia.upf.edu/models/classification-heads/emomusic/emomusic-msd-musicnn-2.pb",
+        "commercial_use": false,
+        "redistribution": true
+      },
+      {
+        "component_id": "emomusic-config",
+        "component": "emoMusic v2 metadata",
+        "kind": "config",
+        "spdx": "CC-BY-NC-SA-4.0",
+        "source": "https://essentia.upf.edu/models/classification-heads/emomusic/emomusic-msd-musicnn-2.json",
+        "commercial_use": false,
+        "redistribution": true
+      },
+      {
+        "component_id": "muse-model",
+        "component": "MuSe v2 weights",
+        "kind": "weights",
+        "spdx": "CC-BY-NC-SA-4.0",
+        "source": "https://essentia.upf.edu/models/classification-heads/muse/muse-msd-musicnn-2.pb",
+        "commercial_use": false,
+        "redistribution": true
+      },
+      {
+        "component_id": "muse-config",
+        "component": "MuSe v2 metadata",
+        "kind": "config",
+        "spdx": "CC-BY-NC-SA-4.0",
+        "source": "https://essentia.upf.edu/models/classification-heads/muse/muse-msd-musicnn-2.json",
+        "commercial_use": false,
+        "redistribution": true
+      },
+      {
+        "component_id": "models-license",
+        "component": "Official MTG model license",
+        "kind": "config",
+        "spdx": "CC-BY-NC-SA-4.0",
+        "source": "https://essentia.upf.edu/models/LICENSE",
+        "commercial_use": false,
+        "redistribution": true
+      },
+      {
+        "component_id": "essentia-license",
+        "component": "Essentia AGPL license from the pinned wheel",
+        "kind": "config",
+        "spdx": "AGPL-3.0-only",
+        "source": "REPLACE_WITH_PINNED_PYPI_WHEEL_URL",
+        "commercial_use": true,
+        "redistribution": true
+      },
+      {
+        "component_id": "taxonomy",
+        "component": "Project-generated empty mood taxonomy",
+        "kind": "taxonomy",
+        "spdx": "CC0-1.0",
+        "source": "Generated from pinned metadata; no dataset labels",
+        "commercial_use": true,
+        "redistribution": true
+      }
+    ]
+  },
+  "manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}
