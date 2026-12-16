@@ -493,17 +493,22 @@ STORY_SCENE_PLAN_TEMPLATE = (
 def story_scene_plan_instruction(*, act_title, act_summary, setting_name, chapter_text, scenes_text, cast_text,
                                  spot_min_scenes, previous_spot, lyric_guidance, known_spots, video_style="music_video",
                                  act_cast="", main_name="", template=None, places_text="", made_places_text="",
-                                 affect_instruction=""):
+                                 affect_instruction="", vocal_mode_instruction=""):
     """Give every scene of one act its slice of the story, a spot, a mood, a performance and its cast.
 
     ``affect_instruction`` is supplied only when the project opted in to Audio Affect and at least one scene
-    of this act has valid evidence. An empty string leaves the prior instruction text unchanged.
+    of this act has valid evidence. ``vocal_mode_instruction`` is supplied only when the project opted in to
+    measured vocal mode evidence and at least one scene of this act has a current measurement. An empty
+    string leaves the prior instruction text unchanged.
     """
     if str(made_places_text or "").strip():
         own_places, places_text = f"- {MADE_PLACES_RULE_FOR_SPOTS}\n", ""
     else:
         own_places = f"- {USER_PLACES_RULE_FOR_SPOTS}\n" if str(places_text or "").strip() else ""
     evidence_rule = f"\n{affect_contract_block()}{affect_instruction}\n" if str(affect_instruction or "").strip() else ""
+    vocal_mode_rule = (
+        f"\n{vocal_mode_instruction}\n" if str(vocal_mode_instruction or "").strip() else ""
+    )
     return (
         render_with_realism(template or STORY_SCENE_PLAN_TEMPLATE, {
             "main_character_line": f"{main_name} is the main character and is in most scenes. " if main_name else "",
@@ -514,7 +519,12 @@ def story_scene_plan_instruction(*, act_title, act_summary, setting_name, chapte
         })
         + own_places
         + evidence_rule
-        + "Return JSON only: {\"scenes\": [{\"scene\": 1, \"story_slice\": \"...\", \"spot\": \"...\", \"mood\": \"...\", "
+        + vocal_mode_rule
+        + "For every scene also write three distinct scene-card notes. director_note: the intended visual and dramatic direction; "
+        "video_note: concrete camera and performer motion; planning_note: relevant continuity and background facts. "
+        "Keep them consistent with the story, existing user directions and scene overrides; do not invent unsupported facts. "
+        "Write useful, concise text for each note.\n\n"
+        + "Return JSON only: {\"scenes\": [{\"scene\": 1, \"story_slice\": \"...\", \"director_note\": \"...\", \"video_note\": \"...\", \"planning_note\": \"...\", \"spot\": \"...\", \"mood\": \"...\", "
         "\"performance\": \"singing\", \"continues\": false, \"continuation\": \"...\", \"cast\": [\"...\"], "
         "\"performer\": \"...\", \"interaction\": \"...\"}]}\n\n"
         f"Act: {act_title}\n{act_summary}\n\n"
@@ -563,6 +573,9 @@ STORY_SCENE_PLAN_SCHEMA = {
                 "properties": {
                     "scene": {"type": "integer"},
                     "story_slice": {"type": "string"},
+                    "director_note": {"type": "string"},
+                    "video_note": {"type": "string"},
+                    "planning_note": {"type": "string"},
                     "spot": {"type": "string"},
                     "mood": {"type": "string"},
                     "performance": {"type": "string", "enum": ["singing", "speaking", "story", "instrumental"]},
@@ -572,7 +585,7 @@ STORY_SCENE_PLAN_SCHEMA = {
                     "performer": {"type": "string"},
                     "interaction": {"type": "string"},
                 },
-                "required": ["scene", "story_slice", "spot", "mood", "performance", "continues", "continuation",
+                "required": ["scene", "story_slice", "director_note", "video_note", "planning_note", "spot", "mood", "performance", "continues", "continuation",
                              "cast", "performer", "interaction"],
                 "additionalProperties": False,
             },
@@ -590,6 +603,34 @@ STORY_AFFECT_EVIDENCE_INSTRUCTION = (
     "context and local intensity. It may support or deliberately contrast the story.\n"
     "It must not determine plot, location, cast, performers, lyric timing, or user\n"
     "overrides. Do not restate it as a character's actual feelings."
+)
+
+
+# The one instruction added to a Story Scene Plan request when the project opted in to measured vocal mode
+# evidence and at least one scene of the act has a current measurement. Projects without it keep the prior
+# text. It tunes the scene's performance choice and its visible action, and nothing else.
+STORY_VOCAL_MODE_EVIDENCE_INSTRUCTION = (
+    "MEASURED VOCAL MODE (use the available classification in the scene plan).\n"
+    "A speech/singing classifier was run over the full mix in 4-second windows. Some scene\n"
+    "lines carry a \"measured vocal mode\" note and, when the project has approved timed\n"
+    "lyrics, the approved lyric text with its times. Use it as follows:\n"
+    "- Use that scene's measured mode for its \"performance\": sung means singing,\n"
+    "  spoken means speaking, no voice means instrumental.\n"
+    "- A scene with no note, or whose note says mixed or not established, keeps the normal\n"
+    "  choice from the story and the rules above. A missing measurement is never\n"
+    "  instrumental and is never a reason to invent a mode.\n"
+    "- Apply measured per-cue conclusions even when timing provenance is unverified. If model and lyric\n"
+    "  disagree, retain both instead of discarding the classification or changing lyric text.\n"
+    "- The scene's reported consensus excludes no-voice cues whenever sung or spoken cues exist. Use\n"
+    "  that consensus for the scene performance; keep individual cue observations in their own intervals.\n"
+    "- Write story_slice, continuation and the notes so the visible action agrees with the\n"
+    "  chosen performance: a sung scene shows the performer singing, a spoken scene shows a\n"
+    "  character saying the line, an instrumental scene shows no lip-sync or vocal claim.\n"
+    "- Approved lyric text and its times are fixed. Quote whole or partial words only from\n"
+    "  that approved text; never retime, rewrite or invent a lyric.\n"
+    "- The measurement never overrides an explicit scene override, a user direction, the\n"
+    "  project's video style rules, the cast, the locations or the story order, and it is\n"
+    "  never restated as a fact about a character's feelings."
 )
 
 

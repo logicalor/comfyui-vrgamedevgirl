@@ -205,6 +205,7 @@ def scene_cards(session: Dict[str, Any]) -> List[Dict[str, Any]]:
             "flf_end_state": _text(segment.get("flf_end_state")),
             "flf_carry_forward": _text(segment.get("flf_carry_forward")),
             "performance_mode": _performance_mode(session, segment),
+            "vocal_mode_override": _text(segment.get("vocal_mode_override")),
             "prompt_summary": next((part for part in summary_parts if part), ""),
             "motion_summary": video_notes,
             "lyric_singers": singers,

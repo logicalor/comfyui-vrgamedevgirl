@@ -52,6 +52,7 @@ def _request(session: Dict[str, Any], params: Dict[str, Any], cards, **extra: An
     return _llm_request(
         session, params,
         story_layer=_story_layer(session),
+        scene_defaults=session.get("builder_storyboard_defaults") or {},
         scenes=cards,
         reference_builder={**summary["reference_builder"], "extras": refs.get("extras") or []},
         lyrics=_lyrics_blocks(session, cards)["lyrics"],
@@ -149,22 +150,39 @@ def fill_cast_from_acts(session: Dict[str, Any], acts: List[Dict[str, Any]],
     return changed
 
 
-def _save_fields(project_id: str, fields: Dict[str, Any]) -> Dict[str, Any]:
+def _save_fields(project_id: str, fields: Dict[str, Any], note_updates=None, note_snapshot=None) -> Dict[str, Any]:
     with _BUILDER_SAVE_LOCK:
         folder, session = _get_active_session_and_folder(project_id)
         layer = _story_layer(session)
         layer.update(fields)
         _save_story_layer(session, layer)
         changed = apply_plan_to_segments(session, fields["story_scene_plan"]) if fields.get("story_scene_plan") else []
+        note_changed, note_skipped = [], []
+        for segment in session.get("segments") or []:
+            if not isinstance(segment, dict):
+                continue
+            sid = segment.get("id")
+            update = (note_updates or {}).get(sid)
+            before = (note_snapshot or {}).get(sid)
+            if not update or before is None:
+                continue
+            keys = ("timeline_note", "i2v_notes", "notes")
+            if any(str(segment.get(k) or "") != before[k] for k in keys):
+                note_skipped.append(sid)
+                continue
+            if all(isinstance(update.get(k), str) and update[k].strip() for k in keys):
+                segment.update({k: update[k] for k in keys})
+                note_changed.append(sid)
         continued = []
         if fields.get("story_scene_plan"):
             fill_cast_from_acts(session, layer.get("story_acts") or [], fields["story_scene_plan"])
             continued = apply_continuations_to_segments(session, fields["story_scene_plan"])
-        if len(changed) == 1 and not continued:
+        if len(changed) == 1 and not continued and not note_changed:
             saved = _persist_session(folder, session, scene_field_change(changed[0], ["performance_mode", "lyric_no_lip_sync"]))
         else:
             saved = _persist_session(folder, session)
-    return {"revision": saved.get("revision"), "storyboard": sync_storyboard_files(project_id)}
+    return {"revision": saved.get("revision"), "storyboard": sync_storyboard_files(project_id),
+            "scene_notes_changed": note_changed, "scene_notes_skipped": note_skipped}
 
 
 def create_story_book(project_id: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -306,8 +324,11 @@ def create_story_scene_plan(project_id: str, params: Optional[Dict[str, Any]] = 
         result = plan_funcs.build_story_scene_plan(request, progress=progress)
     except ValueError as error:
         raise ValidationError(str(error)) from error
-    saved = _save_fields(project_id, result["story_layer"])
-    return {"story_scene_plan": result["story_layer"]["story_scene_plan"], "model": result.get("used_model"), **saved}
+    note_snapshot = {s["id"]: {k: str(s.get(k) or "") for k in ("timeline_note", "i2v_notes", "notes")}
+                     for s in session.get("segments") or [] if isinstance(s, dict) and s.get("id")}
+    saved = _save_fields(project_id, result["story_layer"], result.get("scene_note_updates"), note_snapshot)
+    return {"story_scene_plan": result["story_layer"]["story_scene_plan"], "model": result.get("used_model"),
+            "scene_note_warnings": result.get("scene_note_warnings", []), **saved}
 
 
 def create_story_locations(project_id: str, params: Optional[Dict[str, Any]] = None,

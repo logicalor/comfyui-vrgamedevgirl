@@ -1100,3 +1100,9 @@ typing-then-reverting mood diff, and the per-row `savePlanEdits()` diff.
   record the go/no-go decision. Runtime/RSS smoke measurements do not answer those quality gates. The
   harness reports `not_evaluated`/`insufficient_data` until that data exists. If no affect path passes,
   Story Build remains fully usable without it.
+
+## See also: measured vocal mode
+
+Singing-vs-speaking measurement (SMAD) is a **separate slice with its own store, routes and opt-in**. It
+produces per-scene mode evidence for the Story Scene Plan's `story_slice` and performance choice; it is not
+an affect provider and never supplies valence, arousal or mood. See [VOCAL_MODE.md](VOCAL_MODE.md).

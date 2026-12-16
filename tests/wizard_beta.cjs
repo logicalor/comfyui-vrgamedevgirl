@@ -172,6 +172,7 @@ function adapterFixture() {
     makeEditorImageUrl: path => `/vrgdg/video_editor/image?path=${encodeURIComponent(path)}`,
     cloneMiniMaxH3Settings: x => ({ ...x }), cloneI2VVideoSettings: x => ({ ...x }), normalizeFluxReferenceBuilder: x => x, normalizeBuilderStoryLayer: x => x, normalizeLyricMapper: x => x,
     currentVideoMode: () => state.videoModelMode, allEditableSegments: () => state.segments, activeSegment: () => state.segments[0], imageModeDisplayLabel: x => x,
+    openStoryDevelopment: callback => { events.push('development'); callback(); },
     openWizard: api => { context.api = api; }, wizardNeeds: fixture().context.wizardNeeds,
     applyBulkSegmentTimings: async times => { state.segments = times.map((time, i) => ({ id: String(i), ...time })); },
     saveSession: async () => events.push('save'), createSilentTimelineAudioForDuration: async () => events.push('silent'), chooseProjectAudioFile: async () => events.push('audio'),
@@ -923,4 +924,20 @@ test('shared lyric cleanup remains available after removing the legacy Wizard', 
   const c = vm.createContext({});
   for (const name of ['stripWizardParenthesisCharacters', 'sanitizeWizardReferenceLyrics']) vm.runInContext(functionSource(fsSource, name), c);
   assert.equal(c.sanitizeWizardReferenceLyrics('[Chorus]\r\nSing (with me)\r\n（Tonight）'), '[Chorus]\nSing with me\nTonight');
+});
+
+test('Story Development can start before timing and shares the approved direction with the Wizard', async () => {
+  const f = fixture();
+  f.api.openStoryDevelopment = close => {
+    f.data.direction = 'New premise';
+    f.events.push('develop');
+    close(true);
+  };
+  await f.click('4 Sound & timing');
+  await f.click('Story Development');
+  assert.deepEqual(f.events.slice(-2), ['save', 'develop']);
+  await f.click('6 Scenes');
+  await f.click('5 Story Layer');
+  await f.click('Story Development');
+  assert.equal(f.data.draft.direction, 'New premise');
 });

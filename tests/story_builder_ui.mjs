@@ -37,6 +37,7 @@ class FakeElement {
     }
   }
   appendChild(node) { this.append(node); return node; }
+  replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
   insertBefore(node) { this.append(node); return node; }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this); }
   set textContent(value) { this.children = []; this.ownText = String(value); }
@@ -175,6 +176,12 @@ test('each tab offers Story Mode\'s own instructions, and the steps send the pro
 });
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const beatSelector = () => document.body.all().find(node => node['aria-label'] === 'Select scene beat');
+function selectBeat(id) {
+  const selector = beatSelector();
+  selector.value = id;
+  selector.onchange();
+}
 const findButton = (label) => document.body.all().find((node) => node.tagName === 'BUTTON' && node.textContent.trim() === label);
 
 test('every tab renders without an error', async () => {
@@ -240,7 +247,7 @@ test('beats and prompts tab creates beats and prompts and saves edits', async ()
   await tick();
   assert.equal(calls.prompts, 1);
   const boxes = document.body.all().filter((node) => node.tagName === 'TEXTAREA');
-  assert.equal(boxes.length, state.segments.length * 2, 'a beat and a prompt box per scene');
+  assert.equal(boxes.length, 2, 'only the active scene is mounted');
   assert.equal(boxes[0].value, 'Mara folds a shirt.');
   boxes[1].value = 'Close-up, Mara folds a shirt.';
   await findButton('Save Beats And Prompts').onclick();
@@ -405,8 +412,9 @@ test('continued scenes become masked continuations, can be ticked by hand and ca
   builder.openStoryBuilder({ tab: 'prompts' });
   await tick();
   assert.ok(document.body.textContent.includes('3 scenes are masked continuations'));
+  selectBeat("seg_3");
   const promptDirections = document.body.all().filter((node) => node.tagName === 'TEXTAREA' && node.placeholder === 'What happens once the carried-on moment settles.');
-  assert.equal(promptDirections.length, 3);
+  assert.equal(promptDirections.length, 1);
   promptDirections[0].value = 'She sits on the bed.';
   await findButton('Save Beats And Prompts').onclick();
   assert.equal(state.segments[2].minimax_h3_continuation_direction, 'She sits on the bed.');
@@ -507,16 +515,20 @@ test('beats and prompts are redone for ticked scenes or one scene only', async (
   await tick();
   assert.ok(!document.body.textContent.includes('OUT OF DATE'));
   assert.equal(findButton('Redo Beats (0)').disabled, true);
-  const oneBeat = document.body.all().filter((node) => node.tagName === 'BUTTON' && node.textContent === 'Redo Beat');
-  await oneBeat[1].onclick();
+  findButton('Next →').click();
+  await findButton('Redo Beat').onclick();
   await tick();
   assert.deepEqual(calls.beats.at(-1), { overwrite: true, sceneIds: ['seg_2'] });
   // A ticked scene is added to both buttons.
   builder.openStoryBuilder({ tab: 'prompts' });
   await tick();
-  const ticks = document.body.all().filter((node) => node.tagName === 'INPUT' && node.type === 'checkbox');
-  ticks[2].checked = true;
-  ticks[2].onchange();
+  assert.equal(beatSelector().value, 'seg_2');
+  selectBeat('seg_3');
+  const box = document.body.all().find(node => node.type === 'checkbox');
+  box.checked = true;
+  box.onchange();
+  findButton('← Previous').click();
+  assert.match(beatSelector().options[2].textContent, /✓/);
   assert.ok(findButton('Redo Beats (1)'));
   await findButton('Redo Prompts (1)').onclick();
   await tick();
@@ -786,4 +798,432 @@ test('saving the scene plan diffs each mood: changed moods become manual and kee
     ['affect', false, A], 'normalizeBuilderStoryLayer keeps the mood metadata');
   findButton('Close').onclick();
   await tick();
+});
+
+test('the Scenes tab shows the vocal mode panel with the backend reason when the model is unavailable', async () => {
+  const { builder } = setup({ projectFolder: () => 'C:/projects/song' });
+  const urls = [];
+  globalThis.fakeComfyApi.fetchApi = async (url) => {
+    urls.push(String(url));
+    if (String(url).includes('/audio_affect/vocal_mode')) {
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          enabled: false,
+          available: false,
+          reason: 'No vocal mode analysis exists yet.',
+          provider: { id: 'smad', label: 'SMAD speech/singing', code: 'PROVIDER_UNAVAILABLE', available: false },
+          provider_available: false,
+          provider_reason: 'No pinned provider manifest was found.',
+          analysis_id: '',
+          source_fresh: false,
+          scenes: [],
+        }),
+      };
+    }
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  try {
+    builder.openStoryBuilder({ tab: 'scenes' });
+    await tick();
+    await tick();
+    assert.ok(urls.some((url) => url.includes('/audio_affect/vocal_mode?project_folder=')),
+      'the panel asks the vocal mode route for this project');
+    const text = document.body.textContent;
+    assert.ok(text.includes('Vocal mode (measured singing vs. speaking)'), 'the panel is in the Scenes tab');
+    assert.ok(text.includes('No pinned provider manifest was found.'), 'the exact reason is visible');
+    assert.ok(!text.includes('This tab failed to open'));
+    const analyze = findButton('Analyze vocal mode');
+    assert.equal(analyze?.disabled, true, 'analysis is disabled without a model');
+  } finally {
+    delete globalThis.fakeComfyApi.fetchApi;
+    findButton('Close').onclick();
+    await tick();
+  }
+});
+
+test('a manual performance picked in the Scenes tab survives normalization as the user\'s own', async () => {
+  const { state, builder } = setup();
+  builder.openStoryBuilder({ tab: 'scenes' });
+  await tick();
+  const row = state.builderStoryLayer.story_scene_plan[0];
+  assert.equal(row.performance_mode_source, '', 'a story performance starts with no manual source');
+  state.builderStoryLayer.story_scene_plan[0] = { ...row, performance_mode: 'speaking', performance_mode_source: 'manual' };
+  const normalized = normalizeBuilderStoryLayer(state.builderStoryLayer).story_scene_plan[0];
+  assert.deepEqual([normalized.performance_mode, normalized.performance_mode_source], ['speaking', 'manual']);
+  findButton('Close').onclick();
+  await tick();
+});
+
+test('a scene performance override saves even before a plan entry exists', async () => {
+  const { state, calls, builder } = setup({ projectFolder: () => 'C:/projects/song' });
+  // The timeline scene exists but the plan was never built for it: the panel must not report a save.
+  state.builderStoryLayer.story_scene_plan = [];
+  const posts = [];
+  globalThis.fakeComfyApi.fetchApi = async (url, options) => {
+    const target = String(url);
+    if (target.includes('/audio_affect/vocal_mode')) {
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true, enabled: true, available: true, provider_available: true, provider_reason: '',
+          analysis_id: `speech_${'a'.repeat(64)}`, source_fresh: true, reanalyze_reason: '',
+          scenes: [{
+            scene_id: 'seg_1', basis: 'approved_cues', mode: 'sung', status: 'ok', reason: '',
+            confidence: 0.9, coverage: 1, window_count: 4, cue_count: 1, performance_hint: 'singing',
+            complete: true, partial: false, binding: 'verified', bound: true,
+            cues: [{ cue_id: 'c1', text: 'hold on', start_us: 0, end_us: 4_000_000, mode: 'sung', status: 'ok' }],
+          }],
+        }),
+      };
+    }
+    if (options?.body) posts.push(JSON.parse(options.body));
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  try {
+    builder.openStoryBuilder({ tab: 'scenes' });
+    await tick();
+    await tick();
+    const useButton = findButton('Save choice');
+    assert.ok(useButton, 'the panel offers the action for the measured scene');
+    useButton.onclick();
+    await tick();
+    await tick();
+    assert.ok(calls.saves.includes('story builder vocal mode performance'));
+    assert.equal(state.segments.find((segment) => segment.id === 'seg_1').vocal_mode_override, 'singing');
+  } finally {
+    delete globalThis.fakeComfyApi.fetchApi;
+    findButton('Close').onclick();
+    await tick();
+  }
+});
+
+
+test('Step 7 edits a separate plan, saves a take, then reopens it without changing the scene prompt', async () => {
+  const runs = [];
+  const { builder, state } = setup({
+    shotContext: () => "ctx", shotCues: () => [],
+    runSceneShots: async (scene, plan, action, index) => {
+      runs.push([scene.id, action, index]);
+      const shot = plan.shots[index];
+      shot.takes.push({ path: "example.mp4" });
+      shot.selected = 0;
+    },
+  });
+  state.projectVideoEngine = "minimax_h3";
+  state.miniMaxH3Settings = { video_mode: "reference_to_video" };
+  const scene = state.segments[0];
+  const source = scene.minimax_h3_prompt = "detailed_description:\n[Shot 1] Start.\n[Shot 2] At 00:02.000, The camera cuts. Finish.";
+  builder.openStoryBuilder({ tab: "prompts" });
+  await tick();
+  try {
+    findButton("▸ Generate by shot").click();
+    assert.equal(scene.shot_plan, undefined);
+    const second = document.body.all().find(n => n.tagName === "BUTTON" && n.textContent.startsWith("Shot 2"));
+    await second.onclick();
+    const direction = document.body.all().find(n => n.tagName === "TEXTAREA" && n.value === "Finish.");
+    direction.value = "Look up.";
+    direction.oninput();
+    await findButton("Render shot 2").onclick();
+    assert.deepEqual(runs, [[scene.id, "one", 1]]);
+    assert.equal(scene.shot_plan.shots[1].body, "Look up.");
+    assert.equal(scene.shot_plan.shots[1].takes.length, 1);
+    assert.equal(scene.minimax_h3_prompt, source);
+    builder.openStoryBuilder({ tab: "prompts" });
+    await tick();
+    assert.ok(findButton("▸ Shots (2)"));
+  } finally {
+    findButton("Close").onclick();
+    await tick();
+  }
+});
+
+test('Step 7 navigates one scene at a time and saves visited drafts together', async () => {
+  const { state, builder } = setup();
+  builder.openStoryBuilder({ tab: 'prompts' });
+  await tick();
+  const pane = () => document.body.all().find(n => n.tagName === 'DETAILS' && n.textContent.includes('Batch tools'));
+  assert.equal(pane().open, false);
+  for (const title of ['Scene beats', 'Video prompts', 'Redo ticked scenes']) assert.ok(pane().textContent.includes(title));
+  pane().open = true;
+  pane().ontoggle();
+  const beat = () => document.body.all().find(n => n.placeholder === 'No beat yet.');
+  assert.equal(findButton('← Previous').disabled, true);
+  beat().value = 'First draft';
+  for (const handler of beat().listeners.input) handler();
+  assert.match(beatSelector().options[0].textContent, /Edited/);
+  findButton('Next →').click();
+  assert.equal(beatSelector().value, 'seg_2');
+  const confirm = window.confirm;
+  try {
+    window.confirm = () => false;
+    await findButton('Close').onclick();
+    assert.equal(beatSelector().value, 'seg_2');
+  } finally { window.confirm = confirm; }
+  beat().value = 'Second draft';
+  selectBeat('seg_6');
+  assert.equal(findButton('Next →').disabled, true);
+  selectBeat('seg_1');
+  assert.equal(beat().value, 'First draft');
+  await findButton('Save Beats And Prompts').onclick();
+  await tick();
+  assert.equal(state.segments[1].story_beat, 'Second draft');
+  assert.equal(pane().open, true);
+  findButton('Close').click();
+  await tick();
+});
+
+test('Step 7 offers masked continuation after the first shot and persists its context', async () => {
+  const { builder, state } = setup({shotContext: () => 'settings', shotCues: () => [], runSceneShots: async () => {}});
+  state.projectVideoEngine = 'minimax_h3';
+  const scene = state.segments[0];
+  scene.minimax_h3_prompt = 'detailed_description:\n[Shot 1] Start.\n[Shot 2] At 00:02.000, The camera cuts. Finish.';
+  builder.openStoryBuilder({tab:'prompts'});
+  await tick();
+  const transition = () => document.body.all().find(n => n['aria-label'] === 'Transition from Shot 1');
+  try {
+    findButton('▸ Generate by shot').click();
+    assert.equal(transition(),undefined);
+    await document.body.all().find(n => n.tagName === 'BUTTON' && n.textContent.startsWith('Shot 2')).onclick();
+    assert.equal(transition().value,'cut');
+    transition().value = 'masked';
+    transition().onchange();
+    const length = () => document.body.all().find(n => n['aria-label'] === 'Context frames');
+    assert.equal(length().value,'39');
+    assert.equal(findButton('Render shot 2').disabled,true);
+    assert.equal(findButton('Render missing or changed (2)').disabled,false);
+    length().value = '90';
+    length().onchange();
+    assert.match(document.body.textContent,/too short/);
+    length().value = '39';
+    length().onchange();
+    await findButton('Save shots').onclick();
+    assert.equal(scene.shot_plan.shots[1].contextFrames,39);
+    transition().value = 'cut';
+    transition().onchange();
+    assert.equal(findButton('Render shot 2').disabled,false);
+    await findButton('Save shots').onclick();
+    assert.equal(scene.shot_plan.shots[1].contextFrames,0);
+  } finally {
+    findButton('Close').onclick();
+    await tick();
+  }
+});
+
+test("Build Locations plans only new cards and retains their prompts on a second build", async () => {
+  const {state, builder} = setup();
+  state.projectVideoEngine = "minimax_h3";
+  let count = 0;
+  globalThis.fakeComfyApi.fetchApi = async (url, options) => {
+    if (url.endsWith("/asset")) {
+      count++;
+      const body = JSON.parse(options.body);
+      assert.equal(body.asset.name, "Kitchen");
+      return {ok:true, json:async () => ({ok:true, plan:{overview:"Warm pine",details:{
+        north:"Sink",south:"Door",east:"Stove",west:"Tiles",centre:"Table",floor:"Pine",overhead:"Beams"}},
+        views:{establishing:"Look north",reverse:"Look south",side:"Look east",detail:"Sink enamel"}})};
+    }
+    return {ok:true, json:async () => ({ok:true, story_layer:{}, locations:[{name:"Kitchen", description:"Pine kitchen.",scene_ids:["seg_1"]}]})};
+  };
+  try {
+    builder.openStoryBuilder({tab:"places"});
+    await tick();
+    for (let i=0;i<2;i++) {
+      await findButton("Build Locations From Story").onclick();
+      await tick();
+    }
+    assert.equal(count,1);
+    const kitchen = state.fluxReferenceBuilder.locations[0];
+    assert.equal(kitchen.asset_plan.details.south,"Door");
+    assert.equal(kitchen.sheet_views[1].direction,"Look south");
+    assert.equal(kitchen.description,"Pine kitchen.");
+    assert.equal(state.fluxReferenceBuilder.scene_map.seg_1,kitchen.id);
+  } finally { delete globalThis.fakeComfyApi.fetchApi; }
+});
+
+test('story development stages edits, persists a draft, then applies the approved book and builds from it', async () => {
+  const { builder, state } = setup({ projectFolder: () => '/project' });
+  state.projectVideoEngine = 'minimax_h3';
+  state.lyricMapper = { source_text: '1\n00:00:00,000 --> 00:00:01,000\nHello' };
+  const old = structuredClone(state.builderStoryLayer);
+  const requests = [];
+  const reply = 'Scene direction. '.repeat(800) + 'End of scene 32.';
+  const story = 'Chapter 1: Arrival\nSetting: Pier\n\nMara waits for Tim.';
+  globalThis.fakeComfyApi.fetchApi = async (url, options) => {
+    const body = JSON.parse(options.body);
+    requests.push({ url, body });
+    if (url.endsWith('/asset')) {
+      const character = body.asset.kind === 'character';
+      const details = character ? ['face','hair','build','wardrobe','distinguishing_marks']
+        : ['north','south','east','west','centre','floor','overhead'];
+      const views = character ? ['portrait','angle','profile','full','rear'] : ['establishing','reverse','side','detail'];
+      const fill = keys => Object.fromEntries(keys.map(k => [k, k + ' direction']));
+      return { ok: true, json: async () => ({ ok: true, plan: { overview: 'Overview', details: fill(details) }, views: fill(views) }) };
+    }
+    const data = url.endsWith('/locations') ? { locations: [{ name: 'Pier', description: 'Pine' }] }
+      : { reply, story, changes: { premise: 'Departure', cast: 'Mara: brave\nTim: nervous', camera: 'Slow' } };
+    return { ok: true, json: async () => ({ ok: true, ...data }) };
+  };
+  try {
+    builder.openStoryDevelopment();
+    await findButton('Draft / revise').onclick();
+    assert.match(requests[0].body.lyrics, /Hello/);
+    assert.equal(requests[0].body.mode, 'draft');
+    assert.deepEqual(state.builderStoryLayer, old);
+    assert.equal(state.storyDevelopment.story, story);
+    assert.equal(state.storyDevelopment.messages.at(-1).text, reply);
+    await findButton('Save & close').onclick();
+    builder.openStoryDevelopment();
+    assert.ok(document.body.textContent.includes(reply));
+    findButton('Finalise').onclick();
+    await findButton('Approve & apply story').onclick();
+    assert.equal(state.builderStoryLayer.overall_story_idea, 'Departure');
+    assert.equal(state.builderStoryboardDefaults.camera_guidance, 'Slow');
+    assert.deepEqual(state.builderStoryLayer.story_scene_plan, normalizeBuilderStoryLayer(old).story_scene_plan);
+    assert.deepEqual(requests[1].body.story_layer.story_scene_plan, []);
+    assert.equal(state.fluxReferenceBuilder.locations[0].name, 'Pier');
+    assert.equal(state.fluxReferenceBuilder.subjects.length, 2);
+    assert.equal(state.fluxReferenceBuilder.subjects[0].image.path, 'C:/m.png');
+    assert.equal(state.builderStoryLayer.story_main_cast_id, 'mara');
+    assert.deepEqual(requests.slice(2).map(r => r.body.asset.name), ['Tim', 'Pier']);
+    assert.equal(state.fluxReferenceBuilder.subjects[1].sheet_views.length, 5);
+    assert.equal(state.fluxReferenceBuilder.locations[0].sheet_views.length, 4);
+    await findButton('Save & close').onclick();
+  } finally { delete globalThis.fakeComfyApi.fetchApi; }
+});
+
+test('Story Development requests actual word evidence and applies proposals only after explicit selection', async () => {
+  const { builder, state } = setup({
+    projectFolder: () => '/project', shotCues: () => [{ type: 'vocal', text: 'line 1', start: 1, end: 2 }],
+    shotImages: () => [{ label: 'Mara', kind: 'subject', source_id: 'mara' }],
+  });
+  state.projectVideoEngine = 'minimax_h3';
+  const scene = state.segments[0];
+  scene.performance_mode = 'speaking';
+  scene.minimax_h3_prompt = 'Original prompt';
+  let tool = 'get_word_alignment', evidence, direction;
+  const answer = () => document.body.all().find(e => e.placeholder?.startsWith('Describe your idea'));
+  const send = async text => {
+    answer().value = text;
+    await findButton('Send').onclick();
+  };
+  globalThis.fakeComfyApi.fetchApi = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    let result;
+    if (url.endsWith('/planner/state')) {
+      result = { snapshot_ready: true, source_snapshot_hash: 'current', source: { cues: [
+        { text: 'line 1', start_us: 1000000, end_us: 2000000,
+          words: [{ text: 'line', start_us: 1000000, end_us: 1550000 }, { text: '1', start_us: 1600000, end_us: 2000000 }] },
+      ] } };
+    } else if (body.mode === 'shots') {
+      direction = body.direction;
+      result = { shots: [{ start: 0, body: 'Mara pauses.' }, { start: 72, body: 'The train departs.' }] };
+    } else if (body.tool_result) {
+      evidence = body.tool_result;
+      result = { reply: 'Measured.' };
+    } else result = { tool, first: 1, last: 1, reply: 'I will check.' };
+    return { ok: true, json: async () => ({ ok: true, ...result }) };
+  };
+  try {
+    builder.openStoryDevelopment();
+    await send('When is line 1?');
+    assert.deepEqual(evidence.scenes[0].absolute_words, [['line', 1, 1.55], ['1', 1.6, 2]]);
+    tool = 'create_shot_plan';
+    await send('Plan the departure.');
+    assert.equal(direction, 'Plan the departure.');
+    assert.equal(scene.shot_plan, undefined);
+    assert.equal(state.storyDevelopment.proposals[0].plan.shots.length, 2);
+    assert.equal(findButton('Apply selected plans').disabled, true);
+    await findButton('Save & close').onclick();
+    builder.openStoryDevelopment();
+    findButton('Proposed changes (1)').onclick();
+    findButton('Select new plans').onclick();
+    scene.end = 4;
+    await findButton('Apply selected plans').onclick();
+    assert.equal(scene.shot_plan, undefined);
+    scene.end = 5;
+    await findButton('Apply selected plans').onclick();
+    assert.match(scene.shot_plan.shots[0].body, /<Subject 1> says <d>\[English\] line 1\.<\/d>/);
+    assert.equal(scene.minimax_h3_prompt, 'Original prompt');
+    assert.equal(state.storyDevelopment.proposals.length, 0);
+    await findButton('Save & close').onclick();
+  } finally { delete globalThis.fakeComfyApi.fetchApi; }
+});
+
+test('proposals detect words split by cuts, reject stale approval and roll back on save failure', async () => {
+  const { createStoryTools, sceneWords } = await import('../web/music_video_builder/story_tools.mjs');
+  const scene = { id: 'a', start: 4, end: 9, lyric_text: 'Hold', performance_mode: 'singing' };
+  const data = { snapshot_ready: true, source_snapshot_hash: 'yes', source: { cues: [
+    { text: 'Hold', start_us: 5000000, end_us: 6500000, words: [{ text: 'Hold', start_us: 5000000, end_us: 6500000 }] },
+  ] } };
+  assert.match(sceneWords({ ...scene, scene_plan: { source_snapshot_hash: 'no' } }, data).reason, /changed/);
+  const tools = createStoryTools({ segments: () => [scene], layer: () => ({}), refs: () => ({}), mini: () => true,
+    guard() {}, pushHistory() {}, render() {}, getSnapshot: async () => data,
+    shotCues: () => [{ type: 'vocal', text: 'Hold', start: 1, end: 2 }],
+    save: async () => { throw Error('Disk full'); } });
+  const plan = start => tools.propose(tools.scope(1,1)[0], data, async () => ({ shots: [
+    { start: 0, body: 'Hold.' }, { start, body: 'Release.' },
+  ] }));
+  const bad = await plan(50);
+  assert.match(bad.errors.join(' '), /splits/);
+  await assert.rejects(tools.apply([bad], {}), /Review/);
+  await assert.rejects(tools.apply([await plan(72)], {}), /Disk full/);
+  assert.equal(scene.shot_plan, undefined);
+});
+
+test('Story Development builds a replacement from whole approved cues and waits for review', async () => {
+  let committed, planning, storyPrompt;
+  const { state, builder } = setup({
+    projectFolder: () => '/project',
+    applyScenePlan: async opts => { committed = opts; },
+    persistTimingStemSettings: async settings => { state.timingStemSettings = settings; return { ok: true }; },
+  });
+  state.timingStemSettings = { sceneLengthSettings: { targetSeconds: 8, varianceSeconds: 2 } };
+  const original = structuredClone(state.segments);
+  globalThis.fakeComfyApi.fetchApi = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    let result;
+    if (url.endsWith('/planner/state')) result = {
+      snapshot_ready: true, source_snapshot_hash: 'srt',
+      source: { audio: { duration_us: 12000000 }, cues: [{ text: 'Approved line', start_us: 0, end_us: 10919000 }] },
+      settings: { hard_max_us: (8 + state.timingStemSettings.sceneLengthSettings.varianceSeconds) * 1e6, target_us: 8000000 },
+    };
+    else if (url.endsWith('/plan')) {
+      planning = body;
+      result = { plan: { plan_id: 'new', hashes: { source_snapshot_hash: 'srt', plan_hash: 'abc' },
+        compiled: { scenes: [{ ordinal: 1, start_us: 0, end_us: 12000000, lyric_text: 'Approved line',
+          source_fragments: [{ kind: 'whole' }] }] } } };
+    } else if (url.endsWith('/apply_preview')) result = { plan_hash: 'abc', replacement: { summary: 'Replace 6 scenes' } };
+    else { storyPrompt = body; result = { tool: 'create_scene_plan', first: 0, last: 0 }; }
+    return { ok: true, json: async () => ({ ok: true, ...result }) };
+  };
+  try {
+    builder.openStoryDevelopment();
+    const answer = document.body.all().find(e => e.placeholder?.startsWith('Describe your idea'));
+    answer.value = 'Replan my scenes from the SRT';
+    await findButton('Send').onclick();
+    assert.match(storyPrompt.approved_srt, /10.919 Approved line/);
+    assert.ok(findButton('Propose new timeline'));
+    const max = document.body.all().find(e => e.tagName === 'SELECT' && Number(e.value) === 362);
+    max.value = '243';
+    await max.onchange();
+    assert.equal(state.storyDevelopment.shotMaxFrames, 243);
+    assert.match(document.body.textContent, /needs 277 frames/);
+    assert.equal(state.timingStemSettings.sceneLengthSettings.varianceSeconds, 2);
+    await findButton('Propose new timeline').onclick();
+    assert.equal(planning.whole_cues, true);
+    assert.equal(planning.narrative_scenes, true);
+    assert.equal(planning.use_beats, true);
+    assert.equal(findButton('Replace timeline').disabled, true);
+    assert.deepEqual(state.segments, original);
+    assert.equal(committed, undefined);
+    const checkbox = document.body.all().find(e => e.tagName === 'LABEL' && e.textContent.includes('Replace the timeline')).children[0];
+    checkbox.checked = true;
+    checkbox.onchange();
+    await findButton('Replace timeline').onclick();
+    assert.equal(committed.plan.plan_id, 'new');
+    assert.equal(committed.storyReplacement.development.timelineProposal, undefined);
+    await findButton('Save & close').onclick();
+  } finally { delete globalThis.fakeComfyApi.fetchApi; }
 });

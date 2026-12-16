@@ -13,6 +13,7 @@ from ..llm.prompts.story_mode import (
     STORY_ACTS_SCHEMA,
     STORY_AFFECT_EVIDENCE_INSTRUCTION,
     STORY_SCENE_PLAN_SCHEMA,
+    STORY_VOCAL_MODE_EVIDENCE_INSTRUCTION,
     affect_suggestion_instruction,
     story_act_summary_instruction,
     story_acts_instruction,
@@ -48,6 +49,7 @@ from .story_mode import (
     normalize_story_book,
     normalize_story_video_style,
     preserved_mood_fields,
+    preserved_performance_fields,
     resolve_story_continuations,
 )
 from .timeline_notes import story_arc_timeline_notes
@@ -85,7 +87,25 @@ def _scene_notes(scene):
     return notes
 
 
-def _scene_line(number, scene, timed_notes, *, with_notes, affect_line=""):
+_CREATIVE_DEFAULT_KEYS = ("video_style", "video_style_custom", "performance_style", "temporal_world_effect",
+                          "temporal_world_effect_custom", "global_consistency_phrase")
+_PLAN_DEFAULT_KEYS = _CREATIVE_DEFAULT_KEYS + (
+    "camera_flow", "custom_camera_flow_sequence", "camera_motion_speed", "camera_guidance",
+    "character_motion_speed", "character_guidance", "minimax_h3_cut_frequency", "minimax_h3_cut_style",
+    "facial_performance", "facial_performance_custom", "temporal_allow_background_extras",
+    "temporal_background_intensity", "temporal_environment_time_passage", "temporal_protected_characters",
+    "temporal_protected_custom", "fx_preset", "fx_custom_json")
+
+
+def _creative_defaults(defaults, keys):
+    if not isinstance(defaults, dict):
+        return ""
+    # Keep false and zero: both can be meaningful explicit choices.
+    return "; ".join(f"{key}: {str(defaults[key])[:500]}" for key in keys
+                     if key in defaults and defaults[key] not in (None, "", []))
+
+
+def _scene_line(number, scene, timed_notes, *, with_notes, affect_line="", vocal_mode_line=""):
     start = _seconds(scene.get("timeline_start", scene.get("start")))
     end = _seconds(scene.get("timeline_end", scene.get("end")))
     lyric = _clean_scene_text(scene.get("lyrics") or scene.get("lyric_text") or "", 300).replace("\n", " / ")
@@ -97,6 +117,9 @@ def _scene_line(number, scene, timed_notes, *, with_notes, affect_line=""):
     if lyric and not instrumental:
         parts.append(f"lyric mood: \"{lyric}\"")
     if with_notes:
+        vocal_override = str(scene.get("vocal_mode_override") or "").strip()
+        if vocal_override in ("singing", "speaking", "no_lip_sync", "instrumental"):
+            parts.append(f"USER PERFORMANCE OVERRIDE: {vocal_override}; write the scene action and notes to match this choice, not a conflicting measured mode")
         override = _clean_scene_text(scene.get("scene_override") or "", 800)
         if override:
             parts.append(f"OVERRIDE, always true for this scene: {override} (plan the scene to match it, changing any "
@@ -108,6 +131,8 @@ def _scene_line(number, scene, timed_notes, *, with_notes, affect_line=""):
                 parts.append(f"timed note: {note['note']}")
     if str(affect_line or "").strip():
         parts.append(str(affect_line).strip())
+    if str(vocal_mode_line or "").strip():
+        parts.append(str(vocal_mode_line).strip())
     return " | ".join(parts)
 
 
@@ -231,6 +256,11 @@ def build_story_acts(payload, progress=None):
                 made_places_text=made_places_text(payload, chapter["setting_id"]),
                 template=story_template(payload, "story_mode_acts"),
             )
+            brief = _creative_defaults(payload.get("scene_defaults"), _CREATIVE_DEFAULT_KEYS)
+            if brief:
+                instruction += ("\n\nPRODUCTION CREATIVE BRIEF (defaults, not a substitute for the story): "
+                                + brief + "\nUse this to shape the act's visual and dramatic opportunities; "
+                                "do not prescribe individual camera shots or repeat the brief verbatim.")
             try:
                 raw, run_info = _run(payload, instruction, label="Story Mode Acts", max_new_tokens=2400,
                                      temperature=0.4, json_schema=STORY_ACTS_SCHEMA)
@@ -370,6 +400,39 @@ def _affect_line(evidence):
     return "\n".join(line for line in lines if line)
 
 
+def vocal_mode_evidence_for_scenes(payload, scenes, scene_ids):
+    """Measured singing-vs-speaking evidence per scene id, or ``{}`` when unavailable.
+
+    The project must have opted in to this evidence, the saved main audio must still match the analysis, and
+    the request payload's own scene ranges are used, so an unsaved realignment cannot reuse an observation
+    from different boundaries. A missing folder, opt-out, absent or stale analysis, unavailable provider or
+    corrupt record yields no evidence instead of an error or an arbitrary read.
+    """
+    folder = str(payload.get("project_folder") or payload.get("projectFolder") or "").strip()
+    if not folder:
+        return {}
+    ranges = [
+        {
+            "scene_id": scene_id,
+            "start": _seconds(scene.get("timeline_start", scene.get("start"))),
+            "end": _seconds(scene.get("timeline_end", scene.get("end"))),
+        }
+        for scene_id, scene in zip(scene_ids, scenes)
+    ]
+    from ..builder import audio_affect_speech as vocal_mode  # lazy: Story Mode imports stay light
+
+    return vocal_mode.evidence_for_ranges(folder, ranges)
+
+
+def _vocal_mode_line(evidence):
+    """The scene-line fragment for one scene's measured vocal mode, or ``""`` when nothing is measured."""
+    if not evidence:
+        return ""
+    from ..builder import audio_affect_speech as vocal_mode
+
+    return vocal_mode.plan_line(evidence)
+
+
 def _preserve_mood(old):
     """Whether a replan must keep the accepted mood: the user locked it, or set it by hand/accepted affect."""
     return normalize_mood_source(old.get("mood_source")) in ("manual", "affect") or old.get("mood_locked") is True
@@ -418,9 +481,14 @@ def build_story_scene_plan(payload, progress=None):
     main_id, main_name = (main.get("id", ""), main.get("name", "")) if main else ("", "")
     style = normalize_story_video_style(layer.get("story_video_style"))
     plan = {entry["scene_id"]: dict(entry) for entry in layer.get("story_scene_plan") or []}
+    scene_note_updates = {}
+    scene_note_warnings = []
     # Only when the project opted in and valid evidence exists for a scene. The loader never reads another
     # project's folder and returns nothing for a missing/invalid one.
     affect_evidence = affect_evidence_for_scenes(payload, scenes, scene_ids)
+    # Measured singing-vs-speaking evidence, loaded only when the project opted in and the analysis still
+    # describes the saved main audio. Independent of the affect opt-in.
+    vocal_mode_evidence = vocal_mode_evidence_for_scenes(payload, scenes, scene_ids)
     run_info = {}
     todo = [act for act in acts if not only or act["id"] == only]
     for step, act in enumerate(todo):
@@ -439,6 +507,11 @@ def build_story_scene_plan(payload, progress=None):
         # Evidence for this act only decides whether its instruction text is added, and fills each scene's line.
         act_evidence = {number: affect_evidence.get(scene_ids[number - 1]) for number in numbers}
         has_affect_evidence = any(act_evidence.values())
+        act_vocal_mode = {number: vocal_mode_evidence.get(scene_ids[number - 1]) for number in numbers}
+        # Only the scenes with a usable measurement add a line, and the instruction is added only when at
+        # least one line exists, so an act of short or unmeasured scenes keeps the prior prompt text.
+        act_vocal_lines = {number: _vocal_mode_line(act_vocal_mode.get(number)) for number in numbers}
+        has_vocal_mode_evidence = any(act_vocal_lines.values())
         instruction = story_scene_plan_instruction(
             act_title=act["title"],
             act_summary="\n".join(filter(None, [act["summary"], act_user_text(act)])),
@@ -446,7 +519,8 @@ def build_story_scene_plan(payload, progress=None):
             chapter_text="\n\n".join(chapter["paragraphs"]),
             scenes_text="\n".join(
                 _scene_line(n, scenes[n - 1], timed_notes, with_notes=True,
-                            affect_line=_affect_line(act_evidence.get(n)))
+                            affect_line=_affect_line(act_evidence.get(n)),
+                            vocal_mode_line=act_vocal_lines.get(n) or "")
                 + _user_direction(plan.get(scene_ids[n - 1]) or {}, names_by_id)
                 for n in numbers
             ),
@@ -462,10 +536,26 @@ def build_story_scene_plan(payload, progress=None):
             made_places_text=made_places_text(payload, chapter["setting_id"]),
             template=story_template(payload, "story_mode_scene_plan"),
             affect_instruction=STORY_AFFECT_EVIDENCE_INSTRUCTION if has_affect_evidence else "",
+            vocal_mode_instruction=STORY_VOCAL_MODE_EVIDENCE_INSTRUCTION if has_vocal_mode_evidence else "",
         )
+        default_brief = _creative_defaults(payload.get("scene_defaults"), _PLAN_DEFAULT_KEYS)
+        scene_briefs = []
+        for number in numbers:
+            scoped = _creative_defaults(scenes[number - 1].get("scene_defaults"), _PLAN_DEFAULT_KEYS)
+            if scoped:
+                scene_briefs.append(f"Scene {number}: {scoped}")
+        if default_brief or scene_briefs:
+            instruction += ("\n\nSCENE DEFAULTS: " + (default_brief or "(not supplied)")
+                            + "\nPer-scene saved values (where supplied, use instead of project defaults):\n"
+                            + "\n".join(scene_briefs)
+                            + "\nInterpret these as a creative brief, not boilerplate. In each scene's director, "
+                            "video and planning notes, give concrete, scene-specific direction as relevant. "
+                            "Preserve explicit scene direction and project rules; do not let a camera-flow default "
+                            "force a wide shot during a vocal cue requiring close framing. Adapt effects and cuts "
+                            "to the scene's duration and action; do not obscure a visible singer's mouth.")
         replies = {}
         try:
-            raw, run_info = _run(payload, instruction, label="Story Mode Scene Plan", max_new_tokens=3000,
+            raw, run_info = _run(payload, instruction, label="Story Mode Scene Plan", max_new_tokens=5000,
                                  temperature=0.5, json_schema=STORY_SCENE_PLAN_SCHEMA)
             for item in _parse(raw, "scenes"):
                 try:
@@ -479,15 +569,35 @@ def build_story_scene_plan(payload, progress=None):
                 continue
             scene = scenes[number - 1]
             item = replies.get(number) or {}
+            note_names = ("director_note", "video_note", "planning_note")
+            if all(isinstance(item.get(key), str) and item[key].strip() for key in note_names):
+                scene_note_updates[scene_ids[number - 1]] = {
+                    "timeline_note": _clean_scene_text(item["director_note"], 4000),
+                    "i2v_notes": _clean_scene_text(item["video_note"], 3000),
+                    "notes": _clean_scene_text(item["planning_note"], 4000),
+                }
+            else:
+                scene_note_warnings.append(f"Scene {number}: generated notes were missing or incomplete; existing notes retained.")
             performance = normalize_plan_performance(item.get("performance") or _default_performance(scene))
+            # A resolved measurement is a real scene-planning input, not just a suggestion the LLM may ignore.
+            # Mixed/unknown results carry no hint; explicitly selected manual performances are preserved below.
+            measured_performance = str((vocal_mode_evidence.get(scene_ids[number - 1]) or {}).get("performance_hint") or "")
+            if measured_performance in ("singing", "speaking", "instrumental"):
+                performance = measured_performance
             performance = style_performance(performance, style)
-            if _default_performance(scene) == "instrumental":
+            if scene.get("lyric_instrumental") or (_default_performance(scene) == "instrumental" and not measured_performance):
                 performance = "instrumental"
             sources = list(_scene_notes(scene))
             if any(number in note.get("scene_numbers") or [] for note in timed_notes):
                 sources.append("timeline")
-            # A continuation the user set by hand survives a replan, with its direction.
             old = plan.get(scene_ids[number - 1]) or {}
+            # A performance the user chose in the Scenes tab is theirs: a replan keeps it, and the measured
+            # vocal-mode evidence never rewrites it (it only informs the prompt the LLM answers from).
+            performance_fields = preserved_performance_fields(old, performance)
+            vocal_override = str(scene.get("vocal_mode_override") or "").strip()
+            if vocal_override in ("singing", "speaking", "no_lip_sync", "instrumental") and old.get("performance_mode_source") != "manual":
+                performance_fields = {"performance_mode": vocal_override, "performance_mode_source": "manual"}
+            # A continuation the user set by hand survives a replan, with its direction.
             manual = old.get("continuation_source") == "manual"
             # So does a cast the user set by hand. Otherwise the story's cast: names from the cast list only.
             if old.get("cast_source") == "manual":
@@ -514,7 +624,7 @@ def build_story_scene_plan(payload, progress=None):
                 "story_slice": _clean_scene_text(item.get("story_slice") or act["summary"], 1200),
                 "spot": _snap_to_made_place(made_cards, _clean_scene_text(item.get("spot") or "", 160)),
                 **_replanned_mood_fields(old, item),
-                "performance_mode": performance,
+                **performance_fields,
                 "note_sources": sources,
                 "continues_previous": bool(old.get("continues_previous")) if manual else False,
                 "continuation_source": "manual" if manual else "",
@@ -553,6 +663,8 @@ def build_story_scene_plan(payload, progress=None):
         progress(len(todo), len(todo), "done")
     return {
         "story_layer": {"story_scene_plan": ordered},
+        "scene_note_updates": scene_note_updates,
+        "scene_note_warnings": scene_note_warnings,
         "runner": run_info.get("runner", ""),
         "used_model": run_info.get("used_model", ""),
     }

@@ -144,6 +144,31 @@ export function normalizeMoodSource(value) {
   return MOOD_SOURCES.includes(text) ? text : "";
 }
 
+// "" (legacy/story) or "manual" (the user's own choice in the Scenes tab). "affect" is never a performance
+// source: measured vocal mode is evidence for the prompt, not an accepted choice.
+export const PERFORMANCE_SOURCES = ["", "story", "manual"];
+
+export function normalizePerformanceSource(value) {
+  const text = storyLine(value, 20).toLowerCase();
+  if (text === "affect") return "";
+  return PERFORMANCE_SOURCES.includes(text) ? text : "";
+}
+
+// A typed/picked performance is the user's own only when the value really changed; an unchanged value keeps
+// the entry's source so a save cannot silently promote a story mode to manual. Returns just the two fields,
+// so a caller can spread it without resurrecting the rest of the entry.
+export function performanceFields(entry, performance) {
+  const value = entry && typeof entry === "object" ? entry : {};
+  const next = normalizePlanPerformance(performance);
+  if (next !== normalizePlanPerformance(value.performance_mode)) {
+    return { performance_mode: next, performance_mode_source: "manual" };
+  }
+  return {
+    performance_mode: next,
+    performance_mode_source: normalizePerformanceSource(value.performance_mode_source),
+  };
+}
+
 // A main_/vocal_ analysis id, or "" when missing or malformed.
 export function normalizeAffectAnalysisId(value) {
   const text = storyLine(value, 80);
@@ -233,6 +258,9 @@ export function normalizeStoryScenePlan(value) {
       affect_suggestion: affectSuggestion,
       affect_analysis_id: affectAnalysisId,
       performance_mode: normalizePlanPerformance(item.performance_mode),
+      // "" is a legacy/story performance; "manual" means the user picked it in the Scenes tab and a replan
+      // must keep it.
+      performance_mode_source: normalizePerformanceSource(item.performance_mode_source),
       note_sources: storyIdList(item.note_sources, 12),
       continues_previous: item.continues_previous === true,
       continuation_source: CONTINUATION_SOURCES.includes(storyLine(item.continuation_source, 20).toLowerCase())

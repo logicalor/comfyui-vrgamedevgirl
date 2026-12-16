@@ -12,6 +12,7 @@ import { normalizeFluxReferenceBuilder } from "./reference_data.mjs";
 import { isIdentityCard } from "./refmod_labels.mjs";
 import { newSegment } from "./segments.mjs";
 import { timelineSegmentDuration } from "./timeline_state.mjs";
+import { protectVocalCuts } from "./timed_vocal_shots.mjs";
 
 function parseLyricSegmentOutput(text) {
   const result = [];
@@ -616,7 +617,7 @@ export function approvedTimingPayloadForSegment(snapshot = {}, segment = {}) {
 export function createLyricCues({
   activeSegment, allEditableSegments, currentGlobalTime, i2vVideoSettingsForSegment,
   isMiniMaxBuiltInSpeakerAssignmentMode, isMiniMaxSingerAssignmentMode, logicalExtraSubjectsForScene, logicalReferenceSubjects,
-  logicalSubjectIdsForScene, lyricSingersInput, miniMaxH3FrameContinuityPromptEnabled,
+  logicalSubjectIdsForScene, lyricSingersInput, miniMaxH3FrameContinuityPromptEnabled, miniMaxH3SettingsForSegment,
   miniMaxH3ModeForSegment, miniMaxOrderedImageReferenceItemsForSegment, sceneReferenceMapArray,
   sceneReferenceMapValue, segmentIndexInfo, state,
 }) {
@@ -754,7 +755,7 @@ export function createLyricCues({
   function miniMaxH3VocalCueMapText(segment, mode = miniMaxH3ModeForSegment(segment), options = {}) {
     const performers = selectedPerformerSubjectsForSegment(segment);
     const lyricText = isInstrumentalLyricText(segment?.lyric_text) ? "" : flattenLyricForPrompt(segment?.lyric_text);
-    const cueMap = normalizeLyricCueMapForSegment(segment);
+    const cueMap = normalizeLyricCueMapForSegment(segment, undefined, { forPerformance: true });
     if (segmentUsesNoLipSyncPerformance(segment) || segment?.no_character_present || !performers.length) return "";
     if (!lyricText && !cueMap.length) return "";
     const labelMap = miniMaxH3SubjectLabelMapForSegment(segment, mode);
@@ -790,7 +791,19 @@ export function createLyricCues({
 
   // The scene's cut plan with the project's cut style (Scene Defaults) applied.
   function miniMaxH3CutPlanForSegment(segment) {
-    return miniMaxH3ApplyCutStyle(miniMaxH3SceneCutPlan(segment), storyboardCutStyleValue((segment?.scene_defaults?.minimax_h3_cut_style ?? state.builderStoryboardDefaults?.minimax_h3_cut_style)));
+    let plan = miniMaxH3SceneCutPlan(segment);
+    // For frequency-based input-audio plans, move cuts outside the actual vocal
+    // windows before prompting or assembly. Cue-driven plans keep their explicit shot contract.
+    if (!plan.cue_driven && ["speaking", "singing"].includes(String(segment?.performance_mode || state.videoType || ""))
+        && miniMaxH3SettingsForSegment(segment).audio_mode === "input_audio"
+        && !segmentUsesNoLipSyncPerformance(segment) && !segment?.no_character_present) {
+      const cues = normalizeLyricCueMapForSegment(segment, undefined, { preserveBlank: true, forPerformance: true });
+      const cuts = protectVocalCuts(plan.cut_times_seconds || [], cues, Number(plan.exact_duration_seconds));
+      plan = { ...plan, cut_times_seconds: cuts, cut_count: cuts.length, shot_count: cuts.length + 1,
+        continuous_shot: cuts.length === 0 };
+      plan.instruction = miniMaxH3OfficialCutPlanInstruction(plan);
+    }
+    return miniMaxH3ApplyCutStyle(plan, storyboardCutStyleValue((segment?.scene_defaults?.minimax_h3_cut_style ?? state.builderStoryboardDefaults?.minimax_h3_cut_style)));
   }
 
   function miniMaxH3SceneCutPlan(segment) {
@@ -848,7 +861,7 @@ export function createLyricCues({
 
   function miniMaxH3CueShotContractText(segment, mode = miniMaxH3ModeForSegment(segment)) {
     if (!isMiniMaxSingerAssignmentMode(segment) || String(segment?.lyric_performance_mode || "together") !== "cue_map") return "";
-    const cues = normalizeLyricCueMapForSegment(segment);
+    const cues = normalizeLyricCueMapForSegment(segment, undefined, { forPerformance: true });
     if (!cues.length) return "";
     const performers = selectedPerformerSubjectsForSegment(segment);
     const labelMap = miniMaxH3SubjectLabelMapForSegment(segment, mode);
@@ -1008,6 +1021,16 @@ export function createLyricCues({
       const cueTime = (value) => value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value))
         ? Math.max(0, Number(value))
         : null;
+      // Planner line boundaries and word estimates can disagree. Only use the
+      // whole line for prompting when the saved text and both endpoints still
+      // match that planner fragment. Never borrow padded shot boundaries.
+      const line = options.forPerformance && type === "vocal" && segment.scene_plan?.source_snapshot_hash
+        && Array.isArray(segment.scene_plan.source_fragments)
+        && segment.scene_plan.source_fragments.some(fragment =>
+          fragment?.kind === "whole" && cue.start != null && cue.end != null && Number(cue.end) > Number(cue.start)
+          && Math.abs(fragment.start_us / 1e6 - Number(segment.start) - cue.start) < 0.00051
+          && Math.abs(fragment.end_us / 1e6 - Number(segment.start) - cue.end) < 0.00051
+          && approvedTimingComparableText(fragment.text) === approvedTimingComparableText(cue.text));
       return {
         type,
         text: flattenLyricForPrompt(cue?.text),
@@ -1016,8 +1039,8 @@ export function createLyricCues({
         singer_name: String(performer?.name || cue?.singer_name || "").trim(),
         start: cueTime(cue?.start),
         end: cueTime(cue?.end),
-        vocal_start: type === "vocal" ? cueTime(cue?.vocal_start) : null,
-        vocal_end: type === "vocal" ? cueTime(cue?.vocal_end) : null,
+        vocal_start: type === "vocal" ? cueTime(line ? cue.start : cue?.vocal_start) : null,
+        vocal_end: type === "vocal" ? cueTime(line ? cue.end : cue?.vocal_end) : null,
       };
     }).filter((cue) => options.preserveBlank || cue.type === "instrumental" || cue.text);
   }

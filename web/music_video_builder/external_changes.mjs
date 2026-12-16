@@ -72,6 +72,7 @@ function sectionParts(session = {}) {
     session.flux_reference_builder || null,
     session.minimax_h3_settings || null,
     session.builder_story_layer || null,
+    session.story_development || null,
     session.builder_storyboard_defaults || null,
     session.lyric_mapper || null,
   ];

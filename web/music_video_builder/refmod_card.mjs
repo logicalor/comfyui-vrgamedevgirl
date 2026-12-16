@@ -139,7 +139,7 @@ export function buildRefmodPicker({ item, kind = "subject", characters = [], onC
   hint.style.cssText = "font-size:11px;color:#94a3b8;line-height:1.4;";
   hint.textContent = item.source === "refmod"
     ? "This card renders from a saved RefMod. Its picture is not used in the RefMod pipeline."
-    : "This card renders from its image. In the RefMod pipeline a scene needs a saved RefMod, so pick one or save this image as a RefMod.";
+    : "This image can be used alongside RefPacks and RefMods. It is encoded at render time.";
   top.append(labelled("Source", sourceSelect), hint);
   panel.append(top);
   if (item.source !== "refmod") {
@@ -360,7 +360,7 @@ Replace it?`)) return;
         onChange(false);
       };
       const label = document.createElement("span");
-      label.textContent = `${part.label || part.id} (${part.role}) · ${partSummary(part)}`;
+      label.textContent = `${part.label || part.id} (${part.role})${part.alias ? " <" + part.alias + ">" : ""} · ${partSummary(part)}`;
       label.title = part.description || "";
       row.append(box, label);
       partList.append(row);

@@ -405,6 +405,21 @@ test("MiniMax creative input preserves complete long storyboard context", () => 
   assert.ok(result.includes(sceneCard), "The full card must reach the creative LLM without clipping");
 });
 
+test("MiniMax speaking creative request includes visible mouth and continuity guidance only for speaking", () => {
+  const context = creativeContextFixture();
+  context.segmentUsesNoLipSyncPerformance = () => false;
+  context.miniMaxDialogueOrderText = () => "";
+  context.miniMaxBuiltInDialogueCueMapText = () => "";
+  const create = vm.runInContext("miniMaxH3CreativePromptContextForSegment", context);
+  const scene = { start: 0, end: 9.636, performance_mode: "speaking", lyric_text: "At the beginning" };
+  const request = create(scene, "text_to_video");
+  assert.match(request, /SPEAKING-SHOT COVERAGE/);
+  assert.match(request, /unobscured mouth and face/);
+  assert.match(request, /lips and jaw still move naturally/);
+  assert.match(request, /explicitly describe any subsequent change in gaze/);
+  assert.doesNotMatch(create({ ...scene, performance_mode: "singing" }, "text_to_video"), /SPEAKING-SHOT COVERAGE/);
+});
+
 test("MiniMax creative requests budget the actual short scene and each scheduled shot", () => {
   const context = creativeContextFixture();
   const create = vm.runInContext("miniMaxH3CreativePromptContextForSegment", context);

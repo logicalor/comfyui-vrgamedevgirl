@@ -139,10 +139,10 @@ export function createStoryboardBridge({
       add(parts, "MANDATORY user direction for this scene", planEntry.user_note);
     }
     add(parts, "REQUIRED Storyboard video style", selectedScene.video_style);
-    // MiniMax Reference to Video: the builder writes the style's look into the opening line itself (like the Agent API).
+    // MiniMax Reference to Video: the look is creative guidance, not a repeated opening paragraph.
     const builderAddsStyle = !ltxScene && String(selectedScene.minimax_h3_mode || scene.minimax_h3_mode || "") === "reference_to_video";
     add(parts, builderAddsStyle
-      ? "Video style — the builder adds this exact look to the prompt's opening line. Write every shot's light, color and texture to fit it; do not copy it into the shots"
+      ? "Video style creative brief — express relevant qualities through each scene's concrete light, color, texture and composition; vary the details to fit the action rather than copying this list verbatim"
       : "MANDATORY exact Storyboard video style verbiage — copy word-for-word", selectedScene.video_style_verbiage);
     if (selectedScene.temporal_world_effect?.enabled) {
       add(parts, "Temporal / world effect — integrate into each shot's action", selectedScene.temporal_world_effect.writing_guidance);
@@ -1135,6 +1135,7 @@ export function createStoryboardBridge({
       storyLayer: normalizeBuilderStoryLayer(state.builderStoryLayer),
       gemmaSettings: {
         ...storyboardRunnerSettings,
+        project_folder: storyboardProjectFolder,
         model_file: storyboardSelectedModel,
         vision_model_file: storyboardSelectedModel,
         mmproj_file: storyboardSelectedMmproj,

@@ -567,6 +567,7 @@ def build_prompt(payload, *, image_uploader=None, node_info_provider=None, exper
         cooldown_frames,
         # Built-in audio is the only accepted audio mode; the standard builder pads
         # warm-up in that mode, so the frame count matches the production graph.
+        shot_max_frames=payload.get("shot_max_frames"),
         pad_warmup=True,
     )
 

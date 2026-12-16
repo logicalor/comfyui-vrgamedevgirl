@@ -36,6 +36,7 @@ export function cleanCardPack(pack) {
   if (!pack || typeof pack !== "object" || !Array.isArray(pack.parts)) return null;
   const whole = (value) => Math.max(0, Math.trunc(Number(value) || 0));
   const parts = pack.parts.filter((part) => part && typeof part === "object" && text(part.id)).map((part) => ({
+    ...(text(part.alias) ? { alias: text(part.alias) } : {}),
     id: text(part.id), role: text(part.role), label: text(part.label), description: text(part.description),
     default: part.default !== false, kind: ["image", "video", "audio"].includes(text(part.kind)) ? text(part.kind) : "image",
     count: Math.max(1, whole(part.count)), tokens: whole(part.tokens),
@@ -139,7 +140,9 @@ export function packPartsForCard(card, choices) {
 
 function packEntry(base, parts) {
   return {
-    ...base, pack: true, parts: parts.map((part) => text(part.id)), kind: text(parts[0].kind) || "image",
+    ...base,
+    ...(parts.some(p => text(p.alias)) ? { aliases: parts.map(p => text(p.alias)).filter(Boolean), aliasParts: parts } : {}),
+    pack: true, parts: parts.map((part) => text(part.id)), kind: text(parts[0].kind) || "image",
     count: parts.reduce((sum, part) => sum + Math.max(1, Math.trunc(Number(part.count) || 1)), 0),
     tokens: parts.reduce((sum, part) => sum + Math.trunc(Number(part.tokens) || 0), 0),
     ...(parts.some((part) => part.pose === true) ? { pose: true } : {}),
@@ -209,12 +212,18 @@ export function composeRefmodItems(subjectCards, extraCards, locationCard, allSu
   const seen = new Set();
   const subjects = (allSubjects || []).filter((card) => card && typeof card === "object");
   const add = (card, kind) => {
-    if (!isRefmodCard(card)) return;
+    let path = "";
+    if (!isRefmodCard(card)) {
+      if (!card || card.source === "refmod") return;
+      path = text(card.image?.path);
+      if (!path) return;
+      card = { ...card, refmod: { name: `image_${kind}_${text(card.id)}`, kind: "image" } };
+    }
     const key = `${kind}:${text(card.id)}`;
     if (seen.has(key)) return;
     seen.add(key);
     if (card.refmod.pack && typeof card.refmod.pack === "object") items.push(...packItems(card, kind, partChoices));
-    else items.push(itemFor(card, kind));
+    else items.push({ ...itemFor(card, kind), ...(path ? { image_path: path } : {}) });
   };
   for (const card of subjectCards || []) add(card, "subject");
   for (const card of extraCards || []) add(card, "extra");
@@ -341,11 +350,77 @@ export function tokenStatusText(items) {
   if (!(items || []).some((item) => item.strength > 0)) return "";
   const report = tokenReport(items);
   let line = `RefMods: ${report.total.toLocaleString()} tokens.`;
+  if (items.some(item => item.image_path)) line += " Image tokens are added at render time.";
   if (report.over_limit) line += ` Over ${report.limit.toLocaleString()}: this scene may not render or may crash. Lower a strength or use lighter RefMods.`;
   if (report.imbalance) {
     line += ` ${report.imbalance.weak} is ${report.imbalance.ratio}x lighter than ${report.imbalance.strong} and may be duplicated. Add images to ${report.imbalance.weak} or lower ${report.imbalance.strong}'s strength.`;
   }
   return line;
+}
+
+// Filtering is opt-in. Interpret all tags against the original scene before assigning
+// compact shot slots. Scene audio always keeps Audio 1, even without a dialogue tag.
+function aliasIndex(items) {
+  const aliases = new Map();
+  for (const item of items) for (const alias of item.aliases || []) {
+    const key = alias.toLowerCase();
+    if (aliases.has(key)) throw Error("Duplicate reference alias <" + alias + ">. Rename one of the mapped parts.");
+    const part = item.aliasParts?.find(p => text(p.alias) === alias);
+    const index = part ? item.aliasParts.slice(0, item.aliasParts.indexOf(part))
+      .reduce((offset, p) => offset + Math.max(1, Number(p.count) || 1), 0) : 0;
+    aliases.set(key, { item, index, part, label: item.labels?.[index] || item.label });
+  }
+  return aliases;
+}
+
+export function resolveShotReferences(prompt, items, filter = false) {
+  const aliases = aliasIndex(items);
+  const slots = new Map();
+  for (const [index, item] of items.entries()) {
+    slots.set("subject " + (index + 1), { item, index: 0, subject: true });
+    (item.labels || [item.label]).forEach((label, i) => slots.set(label.slice(1, -1).toLowerCase(), { item, index: i }));
+  }
+  const locations = items.filter(item => item.category === "background");
+  const source = locations.length === 1
+    ? prompt.replace(/(environment from\s+)<Picture \d+>/gi, (_, cue) => cue + locations[0].label) : prompt;
+  const used = new Map();
+  const tags = /<([^<>\n]+)>/g;
+  const lookup = tag => {
+    const key = tag.toLowerCase();
+    if (aliases.has(key)) return aliases.get(key);
+    if (slots.has(key)) return slots.get(key);
+    if (/^(?:audio 1|\/?d|scenetrans|cutoff|pause|long pause|breath|inhale|exhale|catches breath|deep breath|laughs|chuckle|sighs|uh|stutter|gasp|coughs|clears throat|sniff|pant|pants|softer|mhm|phew|smacks lips|i|whisper|humming)$/i.test(tag)) return null;
+    if (filter || /^(subject|picture|audio|video)\s+\d+$/i.test(key)) throw Error("Unmapped reference <" + tag + ">. Check the scene’s enabled parts.");
+    return null;
+  };
+  for (const [, tag] of source.matchAll(tags)) {
+    const match = lookup(tag);
+    if (match) {
+      if (!used.has(match.item)) used.set(match.item, new Set());
+      used.get(match.item).add(match.part);
+    }
+  }
+  const selected = filter ? items.filter(item => used.has(item)) : items;
+  if (!selected.length) throw Error(filter ? "Mention a mapped alias or numbered reference in this shot." : "Map a reference to this scene.");
+  // The normal scene groups all face views into one slot. Explicit aliases can
+  // select just one named group of views. Numbered tags keep the entire slot.
+  const narrowed = selected.map(item => {
+    const wanted = used.get(item);
+    if (!filter || !wanted || wanted.has(undefined) || !item.aliasParts) return item;
+    return packEntry(item, item.aliasParts.filter(part => wanted.has(part)));
+  });
+  const labelled = assignLabels(narrowed, false, true);
+  const compactAliases = aliasIndex(labelled);
+  const mapped = source.replace(tags, (original, tag) => {
+    const match = lookup(tag);
+    if (!match) return tag.toLowerCase() === "audio 1" ? "<Audio 1>" : original;
+    if (match.part) return compactAliases.get(tag.toLowerCase()).label;
+    const position = selected.indexOf(match.item);
+    if (match.subject) return "<Subject " + (position + 1) + ">";
+    const item = labelled[position];
+    return item.labels?.[match.index] || item.label;
+  });
+  return { items: labelled, prompt: attachRefmodLabels(mapped, labelled) };
 }
 
 // The prompt writer names cast members as <Subject n> (name), numbered in scene order, so <Subject n> is the n-th
@@ -357,6 +432,14 @@ export function attachRefmodLabels(promptText, items) {
   let text = String(promptText ?? "");
   const labelled = (items || []).filter((item) => item.label);
   if (!labelled.length) return text;
+  const aliases = aliasIndex(labelled);
+  if (aliases.size) text = text.replace(/<([^<>\n]+)>/g, (original, tag) => aliases.get(tag.toLowerCase())?.label || original);
+  // Standard shot directions name the location by its old picture number. A multi-view
+  // pack can occupy several numbers before it. Only rewrite the Builder's explicit cue.
+  const settings = labelled.filter(item => item.category === "background");
+  if (settings.length === 1) {
+    text = text.replace(/(environment from\s+)<Picture \d+>/gi, (_, cue) => cue + settings[0].label);
+  }
   // Every <Subject n> becomes the RefMod's own label with its name beside it, on every mention: "<Video 1> (Darrel)".
   // The text encoder binds a RefMod to the words around its real label, so the label replaces the writer's tag.
   const escapeTag = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -485,6 +568,7 @@ export function referencePayload(items) {
   return items.filter((item) => item.mod_name).map((item) => ({
     name: item.mod_name, strength: item.strength, kind: item.kind, label: item.label || "",
     card_id: item.card_id, display_name: item.name, category: item.category,
+    ...(item.image_path ? { image_path: item.image_path } : {}),
     ...(item.pack ? { pack: true, parts: [...item.parts], labels: [...(item.labels || [])] } : {}),
   }));
 }

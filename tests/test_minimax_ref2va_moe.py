@@ -13,6 +13,8 @@ import importlib.util
 import json
 import math
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import types
@@ -1917,6 +1919,21 @@ class DraftGraphTests(_Workspace):
             expected_pass2_sha256=self.pass2_sha256,
             output_root=self.tmp.name,
         )
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js required for seed-hunt graph integration')
+    def test_seed_hunt_preview_passes_isolated_queue_validator(self):
+        mod = load_module()
+        for audio_mode in ('input_audio', 'built_in_audio'):
+            built = self.draft(mod, self.payload(sage_attention='disabled', audio_mode=audio_mode, audio_path=self.audio))
+            module = (ROOT / 'web/music_video_builder/seed_hunt_graph.mjs').as_uri()
+            script = f'''import {{isolateSeedHuntGraph}} from {json.dumps(module)};
+let data = ""; for await (const chunk of process.stdin) data += chunk;
+console.log(JSON.stringify(isolateSeedHuntGraph(JSON.parse(data))));'''
+            run = subprocess.run(['node', '--input-type=module', '-e', script], input=json.dumps(built['prompt']),
+                                 text=True, capture_output=True, check=True)
+            graph = json.loads(run.stdout)
+            self.assertFalse(any(node.get('class_type') == 'VRGDG_MiniMaxH3SaveLatent' for node in graph.values()))
+            self.assertTrue(mod.validate_draft_prompt(graph))
 
     def test_draft_is_the_pass1_preview_only(self):
         mod = load_module()

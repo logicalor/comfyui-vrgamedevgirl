@@ -21,6 +21,8 @@ from .story_book import (
     scan_story_cast,
     split_pasted_story,
 )
+from .story_asset import plan_story_asset
+from .story_development import develop_story
 from .story_locations import build_story_locations
 from .story_plan import build_story_acts, build_story_scene_plan, rewrite_act_summary
 from .story_revise import revise_story_from_scene
@@ -46,6 +48,8 @@ STORY_MODE_ACTIONS = {
     "plan": build_story_scene_plan,
     "act_summary": rewrite_act_summary,
     "locations": build_story_locations,
+    "asset": plan_story_asset,
+    "develop": develop_story,
     "revise_scene": revise_story_from_scene,
 }
 

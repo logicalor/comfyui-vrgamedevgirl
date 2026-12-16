@@ -1185,6 +1185,7 @@ def build_prompt(payload, *, image_uploader=None, audio_uploader=None, node_info
         cooldown_frames,
         source_start_seconds=source_start,
         source_duration_seconds=source_duration,
+        shot_max_frames=payload.get("shot_max_frames"),
         pad_warmup=(
             audio_mode == "built_in_audio"
             or (continuity == "latent_continuation_masked" and scene_number > 1)

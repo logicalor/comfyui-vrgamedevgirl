@@ -2,6 +2,7 @@
 // the story layer). When one of those inputs changes, that output is out of date, and so is everything made after it:
 // story -> acts -> scene plan -> places -> beats -> prompts. It only runs down that chain: redoing a later step never
 // marks an earlier one. Pure functions only.
+import { assetContinuity } from "./asset_sheet.mjs";
 import {
   isStoryPersonCard, normalizeStoryActs, normalizeStoryBook, normalizeStoryScenePlan, normalizeStorySettings, normalizeStoryStamps,
   STORY_STAMP_SECTIONS,
@@ -22,6 +23,7 @@ const PART_REASONS = {
   beat: "beat changed",
   items: "clothing or props changed",
   override: "scene override changed",
+  defaults: "scene defaults changed",
 };
 
 // A short print of any JSON value (32-bit FNV-1a, hex).
@@ -44,12 +46,12 @@ function byId(items, key = "id") {
 }
 
 // Everything the stamps are compared against, worked out from the project as it is now.
-function storyState({ layer, refs, segments, promptKey }) {
+function storyState({ layer, refs, segments, promptKey, sceneDefaults = {} }) {
   const subjects = (refs?.subjects || []).filter(Boolean);
   const subjectById = byId(subjects);
-  const castPrint = (ids) => storyPrint([...new Set(ids)].sort().map((id) => {
+  const castPrint = (ids, visual = false) => storyPrint([...new Set(ids)].sort().map((id) => {
     const subject = subjectById[id];
-    return subject ? [id, text(subject.name), text(subject.description), text(subject.face_description)] : [id];
+    return subject ? [id, text(subject.name), text(visual ? assetContinuity(subject) : subject.description), text(subject.face_description)] : [id];
   }));
   // The story's cast is people only, so adding a clothing or prop card changes only the scenes it is mapped to.
   const storyCastIds = layer.story_cast_ids?.length ? layer.story_cast_ids : subjects.filter(isStoryPersonCard).map((subject) => subject.id);
@@ -76,6 +78,8 @@ function storyState({ layer, refs, segments, promptKey }) {
     prints.acts[act.id] = {
       chapter: storyPrint(chapter ? [chapter.title, chapter.setting_id, chapter.paragraphs] : null),
       cast: castPrint(act.cast_ids.length ? act.cast_ids : storyCastIds),
+      defaults: storyPrint([sceneDefaults.video_style, sceneDefaults.video_style_custom, sceneDefaults.performance_style,
+        sceneDefaults.temporal_world_effect, sceneDefaults.temporal_world_effect_custom, sceneDefaults.global_consistency_phrase]),
     };
   }
   for (const segment of segments) {
@@ -84,13 +88,14 @@ function storyState({ layer, refs, segments, promptKey }) {
     const entry = plan[id];
     const setting = settingById[chapterById[act?.chapter_id]?.setting_id];
     const location = locationById[refs?.scene_map?.[id]];
-    const locationPrint = storyPrint(location ? [text(location.name), text(location.description)] : null);
+    const locationPrint = storyPrint(location ? [text(location.name), text(assetContinuity(location))] : null);
     const castIds = Array.isArray(refs?.subject_scene_map?.[id]) ? refs.subject_scene_map[id] : [];
     // Who wears or uses each clothing or prop card in this scene (Scenes tab). A stamp without it counts as unchanged.
     const itemsPrint = storyPrint(segment.scene_item_users || {});
     // The scene override (Scenes tab), which every beat and prompt must follow.
     const overridePrint = storyPrint(text(segment.scene_override));
-    prints.plan[id] = { act: storyPrint(act ? [act.chapter_id, act.title, act.summary, act.cast_ids, act.scene_ids] : null) };
+    const defaultsPrint = storyPrint({ ...sceneDefaults, ...(segment.scene_defaults || {}) });
+    prints.plan[id] = { act: storyPrint(act ? [act.chapter_id, act.title, act.summary, act.cast_ids, act.scene_ids] : null), defaults: defaultsPrint };
     prints.places[id] = {
       spot: storyPrint(text(entry?.spot).toLowerCase()),
       setting: storyPrint(setting ? [setting.name, setting.look] : null),
@@ -99,12 +104,13 @@ function storyState({ layer, refs, segments, promptKey }) {
       plan: storyPrint(entry ? [entry.story_slice, entry.spot, entry.mood, entry.performance_mode, entry.continues_previous,
         entry.continuation_direction] : null),
       location: locationPrint,
-      cast: castPrint(castIds),
+      cast: castPrint(castIds, true),
       items: itemsPrint,
       override: overridePrint,
+      defaults: defaultsPrint,
     };
-    prints.prompts[id] = { beat: storyPrint(text(segment.story_beat)), location: locationPrint, cast: castPrint(castIds), items: itemsPrint,
-      override: overridePrint };
+    prints.prompts[id] = { beat: storyPrint(text(segment.story_beat)), location: locationPrint, cast: castPrint(castIds, true), items: itemsPrint,
+      override: overridePrint, defaults: defaultsPrint };
   }
   // A print of the beat and prompt themselves (stamp part "out"), so a rewrite made outside the Story Builder (the
   // Storyboard, the inspector, a manual edit) is seen and counts as redone.
@@ -219,6 +225,12 @@ export function fillStoryStamps(input) {
       } else if (out && !stamp.out) {
         // A stamp from before outputs were printed: remember the output as it is now, without marking it redone.
         stamps[section][id] = { ...stamp, out };
+        changed = true;
+      }
+      // Older projects have no defaults fingerprint. Establish a baseline without claiming it was used
+      // to generate their existing output; subsequent changes can then be detected.
+      if (stamps[section][id] && !("defaults" in stamps[section][id]) && prints[section][id]?.defaults) {
+        stamps[section][id] = { ...stamps[section][id], defaults: prints[section][id].defaults };
         changed = true;
       }
     }

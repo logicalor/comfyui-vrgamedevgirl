@@ -118,8 +118,10 @@ def pack_parts_for_card(card: Dict[str, Any], choices: Any = None) -> List[Dict[
 
 
 def _pack_entry(base: Dict[str, Any], parts: List[Dict[str, Any]]) -> Dict[str, Any]:
+    aliases = [_text(p["alias"]) for p in parts if p.get("alias")]
     return {
-        **base, "pack": True, "parts": [_text(p["id"]) for p in parts],
+        **base, **({"aliases": aliases, "aliasParts": parts} if aliases else {}),
+        "pack": True, "parts": [_text(p["id"]) for p in parts],
         "kind": _text(parts[0].get("kind")) or "image",
         "count": sum(max(1, int(p.get("count") or 1)) for p in parts),
         "tokens": sum(int(p.get("tokens") or 0) for p in parts),
@@ -190,8 +192,15 @@ def compose_items(
     subjects = [s for s in all_subjects if isinstance(s, dict)]
 
     def add(card: Any, kind: str) -> None:
+        path = ""
         if not is_refmod_card(card):
-            return
+            if not isinstance(card, dict) or card.get("source") == "refmod":
+                return
+            image = card.get("image")
+            path = _text(image.get("path")) if isinstance(image, dict) else ""
+            if not path:
+                return
+            card = {**card, "refmod": {"name": f"image_{kind}_{_text(card.get('id'))}", "kind": "image"}}
         key = f"{kind}:{_text(card.get('id'))}"
         if key in seen:
             return
@@ -199,7 +208,10 @@ def compose_items(
         if isinstance(card["refmod"].get("pack"), dict):
             items.extend(_pack_items(card, kind, part_choices))
         else:
-            items.append(_item(card, kind))
+            item = _item(card, kind)
+            if path:
+                item["image_path"] = path
+            items.append(item)
 
     for card in subject_cards:
         add(card, "subject")
@@ -352,6 +364,23 @@ def attach_refmod_labels(prompt_text: Any, items: List[Dict[str, Any]]) -> str:
     labelled = [item for item in items if item.get("label")]
     if not labelled:
         return text
+    aliases = {}
+    for item in labelled:
+        for alias in item.get("aliases", []):
+            key = alias.casefold()
+            if key in aliases:
+                raise ValueError(f"Duplicate reference alias: {alias}")
+            offset = 0
+            for part in item.get("aliasParts", []):
+                if _text(part.get("alias")) == alias:
+                    break
+                offset += max(1, int(part.get("count") or 1))
+            aliases[key] = (item.get("labels") or [item["label"]])[offset]
+    if aliases:
+        text = re.sub(r"<([^<>\n]+)>", lambda m: aliases.get(m[1].casefold(), m[0]), text)
+    settings = [item for item in labelled if item["category"] == "background"]
+    if len(settings) == 1:
+        text = re.sub(r"(environment from\s+)<Picture \d+>", lambda m: m[1] + settings[0]["label"], text, flags=re.I)
     positions = {id(item): index for index, item in enumerate(items, start=1)}
     for item in labelled:
         tag = re.escape(f"<Subject {positions[id(item)]}>")
@@ -415,7 +444,7 @@ def prompt_reference_items(
         items.append({
             "key": item["key"], "kind": kind, "source_id": item["card_id"], "label": item["name"],
             "name": item["name"], "description": item["description"], "refmod": item,
-            "image": {"path": f"refmod://{name}"},
+            "image": {"path": item.get("image_path") or f"refmod://{name}"},
         })
     return {"items": items, "refmod_items": references}
 
@@ -539,6 +568,8 @@ def reference_payload(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "name": item["mod_name"], "strength": item["strength"], "kind": item["kind"], "label": item.get("label", ""),
             "card_id": item["card_id"], "display_name": item["name"], "category": item["category"],
         }
+        if item.get("image_path"):
+            entry["image_path"] = item["image_path"]
         if item.get("pack"):
             entry.update(pack=True, parts=list(item["parts"]), labels=list(item.get("labels") or []))
         payload.append(entry)

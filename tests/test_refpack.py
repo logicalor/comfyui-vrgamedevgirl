@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 COMFY_ROOT = ROOT.parents[1]
 SIBLING = ROOT.parent / "ComfyUI-MiniMaxH3Mod"
 BEXPLAINS = ROOT.parent / "ComfyUI-RefPacks"
+if not BEXPLAINS.is_dir():
+    BEXPLAINS = ROOT.parent / "BExplains_RefPacks"
 if str(COMFY_ROOT) not in sys.path:
     sys.path.insert(0, str(COMFY_ROOT))
 
@@ -293,8 +295,28 @@ class BExplainsExchangeTests(PackTestCase):
 
     class Vae:
         def decode(self, latent):
+            if torch.is_grad_enabled():
+                raise AssertionError("Export previews must not retain the decoder graph")
             frames = 1 if latent.shape[2] == 1 else ((latent.shape[2] - 2) // 5) * 17 + 5
             return torch.full((1, frames, latent.shape[3] * 16, latent.shape[4] * 16, 3), 0.25)
+
+    @unittest.skipUnless((BEXPLAINS / "defaults.py").exists(), "Requires RefPacks 1.4.1")
+    def test_viewer_defaults_import_as_editable_part_metadata(self):
+        defaults = importlib.import_module("bexplains_refpacks.defaults").defaults
+        path = self.models / "Hall.safetensors"
+        self.storage.save_pack({"format": "bexplains.refpack", "version": 1, "name": "Hall",
+            "target": "h3_video", "entries": [{"kind": "image", "latent": self.tensors["identity/hero"],
+            "vision": torch.zeros(1, 64, 96, 3)}]}, path)
+        for key, value in [("role", "location"), ("alias", "OldHall")]:
+            defaults(path, dict(field=key, value=value, revision=defaults(path)["revision"]))
+        group = bexplains.list_bexplains()[0]["groups"][0]
+        self.assertEqual((group["role"], group["alias"]), ("location", "OldHall"))
+        spec = {"name": "Hall", "type": "location", "parts": [
+            {**group, "sources": [{"bexplains": path.name, "group": 0}]}]}
+        self.assertEqual(build.build_pack(spec)["parts"][0]["alias"], "OldHall")
+        spec["parts"][0]["alias"] = "Audio 1"
+        with self.assertRaisesRegex(ValueError, "reserved"):
+            fmt.normalize_spec(spec)
 
     def test_round_trip(self):
         build.build_pack(self.request(parts=self.request()["parts"] + [

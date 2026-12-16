@@ -29,6 +29,14 @@ def payload(folder=""):
 
 
 class StoryModeInstructionTests(unittest.TestCase):
+    def test_vocal_framing_is_project_scoped_and_opt_in(self):
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            target = Path(first) / "project_context" / "custom_builder_instructions"
+            target.mkdir(parents=True)
+            (target / "project_vocal_framing.txt").write_text("Keep singing close.\n", encoding="utf-8")
+            self.assertEqual(instructions._effective_builder_instruction(payload(first), "project_vocal_framing", ""), "Keep singing close.")
+            self.assertEqual(instructions._effective_builder_instruction(payload(second), "project_vocal_framing", ""), "")
+
     def test_every_story_mode_key_is_registered_with_its_default(self):
         for key, text in instructions.STORY_MODE_INSTRUCTION_DEFAULTS.items():
             self.assertEqual(instructions._BUILDER_INSTRUCTION_DEFAULTS[key], text)

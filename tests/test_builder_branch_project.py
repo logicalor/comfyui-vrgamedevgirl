@@ -143,6 +143,16 @@ class BuilderBranchProjectTests(unittest.TestCase):
             self.assertFalse(os.path.isdir(os.path.join(target, "session_backups")))
             self.assertTrue(os.path.isfile(session_backup))
 
+    def test_shot_plan_branch_options(self):
+        strip = self.ns["_strip_segment_keep_fields"]
+        scene = {"shot_plan": {"shots": [{"body": "Look up.", "takes": [{"path": "clip.mp4"}], "selected": 0}],
+                               "assembly": {"path": "assembled.mp4"}}}
+        strip(scene, {"prompts": True, "videos": False})
+        self.assertEqual(scene["shot_plan"], {"shots": [{"body": "Look up.", "takes": [], "selected": -1}]})
+        self.assertIn("shot_takes", self.ns["_BRANCH_VIDEO_DIRS"])
+        strip(scene, {"prompts": False})
+        self.assertNotIn("shot_plan", scene)
+
     def test_fresh_media_drops_media_and_keeps_lyrics(self):
         ns = self.ns
         with tempfile.TemporaryDirectory() as root:

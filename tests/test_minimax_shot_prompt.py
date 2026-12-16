@@ -15,6 +15,11 @@ pa = importlib.import_module(f"{ROOT.name}.minimax.prompt_assembly")
 
 
 class ShotPromptTests(unittest.TestCase):
+    def test_style_guidance_is_not_pasted_in_opening(self):
+        opening = sp.opening_wrapper("Cosmic horror", guidance="Near-black palettes and cold highlights")
+        self.assertIn("Cosmic horror music-video style.", opening)
+        self.assertNotIn("Near-black palettes", opening)
+
     def plan(self, duration, frequency=0):
         return pa.storyboard_cut_plan_for_duration(duration, frequency)
 

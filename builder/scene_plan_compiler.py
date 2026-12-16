@@ -365,6 +365,13 @@ def _gap_regions(cues: List[Dict[str, Any]], duration_us: int) -> List[Tuple[int
     return regions
 
 
+def narrative_settings(source):
+    """The song itself bounds narrative scenes. Render limits belong to shots."""
+    duration = int(source["audio"]["duration_us"])
+    return normalize_scene_settings({"min_us": min(duration, DEFAULT_MIN_US),
+                                     "target_us": duration, "variance_us": 0})
+
+
 def _gap_anchor_positions(
     start: int,
     end: int,

@@ -17,6 +17,7 @@ import { normalizeFluxReferenceBuilder, subjectExtraTargetId } from "./reference
 import { createReferenceSceneMapping } from "./reference_scene_mapping.mjs";
 import { openRefmodQuickAdd } from "./refmod_quick_add.mjs";
 import { cardFieldsFromRefmod, usedRefmodNames } from "./refmod_quick_add_data.mjs";
+import { assetSlides } from "./asset_slides.mjs";
 import { createReferenceGeneration } from "./reference_generation.mjs";
 import { createReferenceImages } from "./reference_images.mjs";
 import { createReferenceLocations } from "./reference_locations.mjs";
@@ -461,10 +462,40 @@ export function createReferenceBuilder({
       ensureSubjectCount: (...args) => ensureSubjectCount(...args),
     });
 
+    let slides = null;
+    if (host && options.slideMemory && ["subjects", "locations"].includes(focusedSection)) {
+      const place = focusedSection === "locations";
+      const container = place ? locationsCard : subjectCard;
+      const list = place ? locationsList : subjectsList;
+      const tools = place ? [locationsHeader, keepGemmaLoadedForLocations.wrapper]
+        : [subjectHeader, subjectCountInput.parentElement, subjectSourceSelect.parentElement];
+      header.style.display = footer.style.display = "none";
+      tabContent.style.padding = "0";
+      tabContent.style.overflow = "visible";
+      tabShell.style.overflow = box.style.overflow = "visible";
+      box.style.height = backdrop.style.height = "auto";
+      slides = assetSlides({
+        section: focusedSection, memory: options.slideMemory, refs, state, save, redraw: renderAll,
+        project: () => String(projectInput.value || state.projectFolder || "").trim(),
+        progressWindow: createProgressWindow, container, tools, list, add: place ? addLocation : addSubjectButton,
+        sheets: miniMaxProject && referenceImagesEnabled, preview: openReferenceImagePreview,
+        cleanup: runImageMemoryCleanupQuiet, refmodPipeline, requestAssetPlan: options.requestAssetPlan,
+        persist: async () => {
+          if (place) refs.use_location_references = useLocations.input.checked = true;
+          else refs.use_subject_reference = useSubject.input.checked = true;
+          state.fluxReferenceBuilder = normalizeFluxReferenceBuilder(refs);
+          const result = await saveSession({ quiet: true, throwOnError: true });
+          if (result?.stale || result === false) throw Error("Could not save the reference sheet. Check the project revision.");
+          options.onSaved?.();
+        },
+      });
+    }
+
     const {
       autoMapLocationsWithGemma, createLocation, exportReferenceBuilderLocations, extractLocationsWithGemma,
       openImportLocationSourceDialog, openImportLocationsDialog, renderLocations,
     } = createReferenceLocations({
+      slides: focusedSection === "locations" ? slides : null,
       activeSegment, allEditableSegments, autoMapLocations, autoSaveSessionQuiet,
       createDetailedLocationDescriptionWithGemma, createFluxReferenceWithZImage, createProgressWindow,
       describeSingleReferenceWithGemma, exportLocations, extractLocations, gemmaRunnerLine,
@@ -479,6 +510,7 @@ export function createReferenceBuilder({
       autoMapSubjectsFromLyrics, autoMapSubjectsFromSceneNotesJson, createSubject, ensureSubjectCount,
       extractSubjectsWithGemma, renderExtras, renderSubjects, syncSingleSubjectInputsFromFirstSubject,
     } = createReferenceSubjects({
+      slides: focusedSection === "subjects" ? slides : null,
       activeSegment, allEditableSegments, createFluxReferenceWithZImage, createProgressWindow, currentVideoMode,
       describeSingleReferenceWithGemma, extractSubjects, extrasDisabledNote, extrasList, gemmaRunnerLine,
       i2vTextGemmaModelSelect, imageTargetFor, locationKey, logicalReferenceSubjects, logicalSubjectIdsForScene,
@@ -684,7 +716,7 @@ export function createReferenceBuilder({
       }
     };
     addLocation.onclick = () => {
-      createLocation("", "", { source: "refmod" });
+      createLocation("", "", { source: slides ? "image" : "refmod" });
       refs.locations_cleared = false;
       refs.use_location_references = true;
       useLocations.input.checked = true;
@@ -930,7 +962,7 @@ export function createReferenceBuilder({
     }
     renderAll();
     return {
-      close: closeReferenceBuilder, save: () => save.onclick(), renderAll,
+      busy: () => slides?.busy(), close: closeReferenceBuilder, save: () => save.onclick(), renderAll,
       generateMissingSubjectImages: openMissingSubjectImageGeneratorDialog,
       generateMissingLocationImages: openMissingLocationImageGeneratorDialog,
     };

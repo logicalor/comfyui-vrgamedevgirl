@@ -81,6 +81,9 @@ def _remove_take_files(folder: str, take_id: str) -> None:
 
 def archive_latent(latents_dir: str, scene_number: int, latent_path: str) -> str:
     """Copy a just-saved latent into the take archive as the pending take. Returns its id."""
+    # Each shot take already owns its own immutable latent folder.
+    if re.search(r"/shot_takes/\d+(?:-\d+){3}/takes/\d+(?:-\d+){3}/latents$", latents_dir.replace("\\", "/")):
+        return ""
     folder = _folder(latents_dir, scene_number)
     os.makedirs(folder, exist_ok=True)
     index = _read_index(folder)
@@ -88,6 +91,9 @@ def archive_latent(latents_dir: str, scene_number: int, latent_path: str) -> str
     if previous:
         _remove_take_files(folder, previous)  # a render whose video was never collected
     take_id = f"{time.strftime('%Y%m%d_%H%M%S')}_{int(time.time() * 1000) % 1000:03d}"
+    # Very fast successive saves can have the same millisecond stamp.
+    if os.path.exists(_take_files(folder, take_id)[0]):
+        take_id += f"_{time.time_ns()}"
     shutil.copy2(latent_path, os.path.join(folder, f"{take_id}.latent"))
     if os.path.isfile(latent_path + ".json"):
         shutil.copy2(latent_path + ".json", os.path.join(folder, f"{take_id}.latent.json"))

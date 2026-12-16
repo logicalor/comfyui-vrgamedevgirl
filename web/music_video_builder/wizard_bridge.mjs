@@ -39,6 +39,7 @@ import {
 import { normalizeFluxReferenceBuilder, normalizeLyricMapper } from "./reference_data.mjs";
 
 export function createWizardBridge({
+  openStoryDevelopment,
   activeProjectFolderForSave, activeSegment, allEditableSegments, audioInput, autoSaveSessionQuiet,
   chooseProjectAudioFile, confirmAndRunZImageAll, createProgressWindow, createSceneVideoActions,
   createSceneVideoButtons, createScenesFromTimestampedLyrics, createSilentTimelineAudioForDuration,
@@ -389,7 +390,7 @@ export function createWizardBridge({
                   : `cue ${cueIndex + 1}`;
                 return cue.type === "instrumental"
                   ? `[${range}] Use only the assigned visual action and camera direction.`
-                  : `[${range}] ${cue.singer_name || "the assigned singer"} sings only: "${flattenLyricForPrompt(cue.text)}".`;
+                  : `[${range}] ${cue.singer_name || "the assigned performer"} ${segment.performance_mode === "speaking" ? "says" : "sings"} only: "${flattenLyricForPrompt(cue.text)}".`;
               }),
               "Each cue is authoritative. Assign only the words in that interval to that shot."
             ].join("\n")
@@ -397,7 +398,7 @@ export function createWizardBridge({
           const sceneForPrompt = segment
             ? {
               ...scene,
-              lyrics: timedCueContract || scene.lyrics || scene.lyric_text || "",
+              lyrics: scene.lyrics || scene.lyric_text || segment.lyric_text || "",
               timed_lyric_cue_contract: timedCueContract,
               lyric_cue_map: promptCueMap,
               performer_assignment: {
@@ -726,6 +727,7 @@ export function createWizardBridge({
         else openFluxReferenceBuilderModal({ wizardMode: true, textOnlyMode });
       },
       openLyrics: openLyricReviewModal,
+      openStoryDevelopment,
       openStoryboard: (focusedSection, onClose) => {
         const { engine, mode } = snapshot();
         openStoryboardBuilderFromProject({ focusedSection, onClose,

@@ -518,6 +518,9 @@ def _trim_scene_video(payload):
     if result.returncode != 0 or not os.path.isfile(target_path):
         raise RuntimeError((result.stderr or result.stdout or "ffmpeg failed to trim scene video.").strip())
     thumbnail_path = _create_scene_video_thumbnail(target_path)
+    if payload.get("shot_latent_passes") in (1, 2):
+        from ..minimax.shot_latents import record_take
+        record_take(target_path, scene_number, payload["shot_latent_passes"] == 2)
     return {
         "video_path": target_path,
         "thumbnail_path": thumbnail_path,
@@ -1395,7 +1398,12 @@ def _stitch_scene_videos(payload):
     # Describe the file that was written, not the request (a MiniMax stitch asks for no canvas size: 0 x 0).
     output_media = _probe_output_media(final_output, ffmpeg_path)
 
+    continuation = {}
+    if payload.get("output_prefix") == "shot_assembly":
+        from ..minimax.shot_latents import bind_assembly
+        continuation["shot_latent_ready"] = bind_assembly(final_output, raw_paths[-1])
     return {
+        **continuation,
         "final_video_path": final_output,
         "video_folder": target_dir,
         "concat_file": "",

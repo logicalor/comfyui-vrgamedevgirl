@@ -689,6 +689,14 @@ class RunnerLatentContinuationTests(unittest.TestCase):
                 self._single_pass_prompt(), {**payload, "scene_number": 30}
             )
 
+    def test_project_shot_limit_counts_mask_and_padding(self):
+        timing = MANAGER.calculate_minimax_h3_timing
+        self.assertEqual(timing(10, 12, 39, shot_max_frames=90).h3_frame_count, 90)
+        with self.assertRaisesRegex(ValueError, "90 H3 frames"):
+            timing(10, 12, 39, shot_max_frames=73)
+        with self.assertRaisesRegex(ValueError, "maximum of 362"):
+            timing(0, 20, shot_max_frames=999)
+
     def test_all_builder_timing_calls_preserve_latent_warmup(self):
         calls = [
             node for node in ast.walk(ast.parse(RUNNER_SOURCE))

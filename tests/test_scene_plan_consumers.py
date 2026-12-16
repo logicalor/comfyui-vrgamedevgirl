@@ -115,6 +115,12 @@ class ConsumerContractTests(unittest.TestCase):
         self.assertNotIn("intent", self.additive["scene_plan"])
         self.assertNotIn("rationale", self.additive["scene_plan"])
 
+    def test_spoken_cues_identify_a_speaker(self):
+        notes = _load_cue_map_notes()("", BASE_CUES, performance_mode="speaking")
+        self.assertIn("AUTHORITATIVE SPEAKER CUE MAP", notes)
+        self.assertIn("only speaker", notes)
+        self.assertNotIn("singer", notes)
+
     def test_video_prompt_cue_text_is_unchanged(self):
         notes = _load_cue_map_notes()
         for omit_lyrics in (False, True):

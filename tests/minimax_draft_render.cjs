@@ -26,12 +26,39 @@ function fixture(failCollection = false) {
     activateSegmentVideoPath: (scene, video) => { scene.video_path = video; },
     collectedSceneVideoFolder: () => "project/videos", syncPreview: () => {}, render: () => {},
     loadDirtyLatentBadges: () => {}, autoSaveSessionQuiet: async () => {},
+    applyAutomaticTaoMate: async () => {}, isolateSeedHuntGraph: graph => ({ ...graph, isolated: true }),
   };
   vm.createContext(sandbox);
   vm.runInContext(functionSource(readBuilderModule("video_render.mjs"), "finishMiniMaxVideoRender"), sandbox);
   const built = { prompt: { "125": { class_type: "VRGDG_MiniMaxH3LoadDraft" } }, draft_id: "checkpoint", timing: {}, post_render_trim: { duration: 10 }, two_pass: {} };
   return { calls, segment, sandbox, built };
 }
+
+test("seed hunt returns a draft preview without collecting or changing the scene", async () => {
+  const { calls, segment, sandbox, built } = fixture();
+  const before = JSON.stringify(segment);
+  const result = await sandbox.finishMiniMaxVideoRender(segment, 0, null, built, { renderPhase: "draft", seedHunt: true, seed: 42 });
+  assert.equal(result.seed, 42);
+  assert.equal(result.draftId, "checkpoint");
+  assert.equal(result.videoPath, "trim.mp4");
+  assert.equal(JSON.stringify(segment), before);
+  assert.equal(calls.some(([route]) => route.endsWith("collect_scene_video")), false);
+  assert.equal(calls.find(([route]) => route === "queue")[1].isolated, true);
+});
+
+test("seed hunt waits for its own isolated expert cleanup before returning", async () => {
+  const { segment, sandbox, built } = fixture();
+  let historyChecked = false;
+  sandbox.H3_REF2VA_MOE_ROUTES = {history: id => `history/${id}`};
+  sandbox.H3_MOE_ROUTES = sandbox.H3_REF2VA_MOE_ROUTES;
+  sandbox.api = { fetchApi: async url => { assert.equal(url, 'history/cleanup'); historyChecked = true; return {ok: true, json: async () => ({cleanup: {status: {status_str: 'success'}}})}; } };
+  const result = await sandbox.finishMiniMaxVideoRender(segment, 0, null, built, {
+    renderPhase: 'draft', seedHunt: true, seed: 1, experimentalProfile: 'ref2va_moe',
+    freeCacheAfter: true, freeCache: async () => ({prompt_id: 'cleanup'}),
+  });
+  assert.equal(historyChecked, true);
+  assert.equal(result.seed, 1);
+});
 
 test("successful finalization overwrites the draft and clears its badge state", async () => {
   const { calls, segment, sandbox, built } = fixture();
@@ -184,4 +211,40 @@ test("an explicit Finalize of a draft made with another model stops with the rea
     sandbox.renderMiniMaxSceneVideoWithProgress(segment, 0, progress, { renderPhase: "finalize" }),
     /now uses fasth3_omniref_qad_nvfp4_comfy\.safetensors[\s\S]*Render a new draft/,
   );
+});
+
+test("only full shot renders keep graph latent saves and register the take at trim", async () => {
+  for (const passes of [0, 1, 2]) {
+    const { calls, segment, sandbox, built } = fixture();
+    const options = { shotNumber: 5, shotFolder: "project/shot_takes/plan/takes/id",
+      renderPhase: passes ? "full" : "draft", seedHunt: !passes, seed: 3 };
+    if (passes === 1) delete built.two_pass;
+    await sandbox.finishMiniMaxVideoRender(segment, 0, null, built, options);
+    const graph = calls.find(([route]) => route === "queue")[1];
+    assert.equal(Boolean(graph.isolated), passes === 0);
+    const trim = calls.find(([route]) => route.endsWith("trim_scene_video"))[1];
+    assert.equal(trim.project_folder, options.shotFolder);
+    assert.equal(trim.scene_number, 5);
+    assert.equal(trim.shot_latent_passes, passes || undefined);
+    assert.equal(calls.some(([route]) => route.endsWith("collect_scene_video")), false);
+  }
+});
+
+test("masked continuation follows the selected assembly and refuses unverified clips", async () => {
+  const { sandbox } = fixture();
+  const source = { id: "prior", video_path: "/project/shot_takes/plan/shot_assembly_2.mp4" };
+  Object.assign(sandbox, {
+    segmentTrack: () => "base", miniMaxH3ContinuityModeForSegment: () => "latent_continuation_masked",
+    previousAutoChainSourceSegment: () => source, isMiniMaxH3LatentContinuationMode: () => true,
+    sceneSlotNumber: () => 2, miniMaxH3SettingsForSegment: () => ({}), selectedSegmentVideoPath: s => s.video_path,
+    postJson: async (_route, payload) => {
+      assert.equal(payload.predecessor_video_path, source.video_path);
+      return { predecessor_exists: true, take_status: "shot_assembly" };
+    },
+  });
+  vm.runInContext(functionSource(readBuilderModule("video_render.mjs"), "prepareMiniMaxH3ContinuityReference"), sandbox);
+  const result = await sandbox.prepareMiniMaxH3ContinuityReference({});
+  assert.equal(result.shotAssemblyPath, source.video_path);
+  sandbox.postJson = async () => ({predecessor_exists: true, take_status: "no_takes"});
+  await assert.rejects(sandbox.prepareMiniMaxH3ContinuityReference({}), /verified final-shot/);
 });

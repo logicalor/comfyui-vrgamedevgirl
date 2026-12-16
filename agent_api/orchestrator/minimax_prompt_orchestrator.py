@@ -181,10 +181,8 @@ def generate_scene_prompt(session: Dict[str, Any], folder: str, segment: Dict[st
     temporal = ctx["temporal"]
     if temporal:
         target_limit -= len(temporal) + 2
-    # The video style's look (in the opening line) and the FX sentences are added to the finished shots too.
+    # The style look is guidance for the writer, rather than fixed text in the opening.
     style_text = ctx["style_text"]
-    if style_text:
-        target_limit -= len(style_text) + 2
     target_limit -= fx_reserve(ctx["defaults"], len(sp.shot_plan(plan)))
     last_length = 0
     use_picture = bool(previous_frame and ctx["continuation"])
@@ -211,7 +209,7 @@ def generate_scene_prompt(session: Dict[str, Any], folder: str, segment: Dict[st
                 reference_blocks=(writer_blocks(ctx["refmod_items"], ctx["audio_mode"] != "built_in_audio")
                                   if ctx["refmod_items"] else None),
                 storyboard_context=storyboard_video_context(card, ctx["defaults"]) + (
-                    "\n\nThe builder adds this exact video style look to the opening line. Write shots that fit it; do not copy it into the shots:\n"
+                    "\n\nVideo style creative brief: express relevant qualities through each scene's concrete light, color, texture and composition; vary details to fit the action instead of copying the list verbatim:\n"
                     + style_text if style_text else "") + (
                     "\n\nMANDATORY exact temporal / world effect verbiage — the builder appends it; do not copy or paraphrase it into the shots:\n"
                     + temporal if temporal else ""),

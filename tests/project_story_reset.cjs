@@ -37,9 +37,10 @@ for (const project of ["C:/projects/New Song", ""]) {
   test(`new project reset clears the previous story before wizard opening or session save (${project || "fresh startup"})`, () => {
     const oldStory = { overall_story_idea: "Old film", user_story_arc: "Old cast and plot",
       song_story_brief: "Previous song", image_world_style: "custom", image_custom_style_direction: "Old world" };
-    const state = { builderStoryLayer: oldStory };
+    const state = { builderStoryLayer: oldStory, storyDevelopment: { story: "Old draft" } };
     const { actions, normalize } = fixture(state);
     actions.resetProjectState(project);
+    assert.equal(state.storyDevelopment, null);
     const storyForWizardAndSave = normalize(state.builderStoryLayer);
     assert.equal(storyForWizardAndSave.overall_story_idea, "");
     assert.equal(storyForWizardAndSave.user_story_arc, "");

@@ -1470,7 +1470,10 @@ def evaluate_freshness(
 
     plan_settings = (plan.get("planning_input") or {}).get("settings") if isinstance(plan.get("planning_input"), dict) else None
     try:
-        current_settings = compiler.normalize_scene_settings(session_timing_settings(session))
+        if (plan.get("generation") or {}).get("narrative_scenes") is True:
+            current_settings = compiler.narrative_settings(source_snapshot) if source_snapshot else None
+        else:
+            current_settings = compiler.normalize_scene_settings(session_timing_settings(session))
     except contracts.ScenePlanError as exc:
         add_hard(_hard_change("settings", f"The saved duration settings are invalid: {exc}", None, exc.code))
         current_settings = None

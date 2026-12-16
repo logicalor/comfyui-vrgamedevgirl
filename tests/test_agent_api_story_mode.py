@@ -174,6 +174,7 @@ class StoryModeStepTests(Base):
             performance = {1: "story", 2: "speaking"}
             return json.dumps({"scenes": [
                 {"scene": n, "story_slice": f"slice {n}", "spot": "Platform", "mood": "calm",
+                 "director_note": f"direction {n}", "video_note": f"motion {n}", "planning_note": f"context {n}",
                  "performance": performance.get(n, "singing")} for n in numbers
             ]}), {}
 
@@ -187,6 +188,9 @@ class StoryModeStepTests(Base):
         self.assertEqual((segments[0]["performance_mode"], segments[0]["lyric_no_lip_sync"]), ("no_lip_sync", True))
         self.assertEqual((segments[1]["performance_mode"], segments[1]["lyric_no_lip_sync"]), ("speaking", False))
         self.assertEqual((segments[2]["performance_mode"], segments[2]["lyric_no_lip_sync"]), ("singing", False))
+        self.assertEqual((segments[0]["timeline_note"], segments[0]["i2v_notes"], segments[0]["notes"]),
+                         ("direction 1", "motion 1", "context 1"))
+        self.assertEqual(len(plan["scene_notes_changed"]), 10)
         layer = self.layer()
         self.assertEqual(len(layer["story_scene_plan"]), 10)
 

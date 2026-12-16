@@ -36,6 +36,7 @@ function subjectGenderHint(subject) {
 }
 
 export function createReferenceSubjects({
+  slides,
   activeSegment, allEditableSegments, createFluxReferenceWithZImage, createProgressWindow, currentVideoMode,
   describeSingleReferenceWithGemma, extractSubjects, extrasDisabledNote, extrasList, gemmaRunnerLine,
   i2vTextGemmaModelSelect, imageTargetFor, locationKey, logicalReferenceSubjects, logicalSubjectIdsForScene,
@@ -93,7 +94,7 @@ export function createReferenceSubjects({
       minimax_voice: normalizeMiniMaxH3Voice(),
       elevenlabs_voice: normalizeElevenLabsVoice(),
       elevenlabs_voice_design: normalizeElevenLabsDesignDraft(),
-      source: refmodPipeline ? "refmod" : "image",
+      source: refmodPipeline && !slides ? "refmod" : "image",
       image: { path: "", data: "", name: "" },
     };
     refs.subjects.push(subject);
@@ -449,6 +450,7 @@ export function createReferenceSubjects({
     }
     subjectsList.querySelectorAll("audio").forEach(player => { player.pause(); player.removeAttribute("src"); player.load(); });
     subjectsList.innerHTML = "";
+    slides?.refresh();
     if (!refs.subjects.length) {
       const empty = document.createElement("div");
       empty.innerHTML = referenceImagesEnabled
@@ -468,6 +470,7 @@ export function createReferenceSubjects({
       renderAll();
     };
     refs.subjects.forEach((subject, index) => {
+      if (slides && !slides.selected(index)) return;
       const row = document.createElement("div");
       row.draggable = false;
       row.dataset.subjectIndex = String(index);
@@ -595,7 +598,7 @@ export function createReferenceSubjects({
           refs.subject.reference_type = subject.reference_type;
           subjectTypeSelect.value = subject.reference_type;
         }
-        if (refmodPipeline) renderAll();
+        if (refmodPipeline || slides) renderAll();
         else renderMapping();
       });
       sameSubjectCheck.addEventListener("change", () => {
@@ -671,7 +674,8 @@ export function createReferenceSubjects({
       mainRow.style.cssText = showImages
         ? "display:grid;grid-template-columns:28px 34px minmax(150px,0.9fr) minmax(145px,0.75fr) minmax(240px,1.2fr) minmax(230px,1fr) 148px;gap:10px;align-items:center;min-width:1060px;"
         : "display:grid;grid-template-columns:28px 34px minmax(170px,.85fr) minmax(150px,.7fr) minmax(320px,1.5fr) 108px;gap:10px;align-items:center;min-width:820px;";
-      mainRow.append(handle, number, nameField, typeField, descField);
+      if (!slides) mainRow.append(handle, number);
+      mainRow.append(nameField, typeField, descField);
       if (showImages) mainRow.append(imageWrap);
       mainRow.append(buttons);
       const metaRow = document.createElement("div");
@@ -697,6 +701,7 @@ export function createReferenceSubjects({
       }
       if (allowExtraSubjectReferences && refs.subjects.length > 1) metaRow.append(sameSubjectWrap);
       row.append(mainRow, metaRow);
+      slides?.decorate(subject, row, mainRow, buttons, name, showImages && imageWrap);
       if (refmodPipeline) {
         row.append(buildRefmodPicker({
           item: subject,

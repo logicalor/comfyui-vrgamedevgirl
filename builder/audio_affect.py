@@ -90,6 +90,7 @@ _PREFERENCE_KEYS = (
     "provider_id",
     "include_vocal",
     "use_affect_in_story_build",
+    "use_vocal_mode_in_story_build",
     "signal_version",
 )
 _DEFAULT_PREFERENCES = {
@@ -97,6 +98,9 @@ _DEFAULT_PREFERENCES = {
     "provider_id": DEFAULT_PROVIDER_ID,
     "include_vocal": False,
     "use_affect_in_story_build": False,
+    # Opt-in for measured singing-vs-speaking evidence in the Story Scene Plan. Off by default; the
+    # analysis itself never enables it.
+    "use_vocal_mode_in_story_build": False,
     "signal_version": SIGNAL_PROVIDER_VERSION,
 }
 _CODE_REVISION: Optional[str] = None
@@ -485,6 +489,7 @@ def _normalize_preferences(value: Any) -> Dict[str, Any]:
     data["provider_id"] = str(data.get("provider_id") or DEFAULT_PROVIDER_ID).strip() or DEFAULT_PROVIDER_ID
     data["include_vocal"] = _coerce_bool(data.get("include_vocal"))
     data["use_affect_in_story_build"] = _coerce_bool(data.get("use_affect_in_story_build"))
+    data["use_vocal_mode_in_story_build"] = _coerce_bool(data.get("use_vocal_mode_in_story_build"))
     data["signal_version"] = str(data.get("signal_version") or SIGNAL_PROVIDER_VERSION).strip() or SIGNAL_PROVIDER_VERSION
     return data
 
@@ -498,7 +503,8 @@ def load_preferences(project_folder: Any) -> Dict[str, Any]:
 def save_preferences(project_folder: Any, updates: Dict[str, Any]) -> Dict[str, Any]:
     """Merge allowed keys and increment ``preferences_revision`` atomically.
 
-    ``use_affect_in_story_build`` defaults to ``false`` and is never enabled by analysis.
+    ``use_affect_in_story_build`` and ``use_vocal_mode_in_story_build`` default to ``false`` and are never
+    enabled by analysis.
     """
     project = require_session(project_folder)
     if not isinstance(updates, dict):

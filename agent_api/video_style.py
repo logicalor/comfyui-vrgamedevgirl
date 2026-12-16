@@ -44,7 +44,7 @@ def video_style_verbiage(card: Dict[str, Any], defaults: Dict[str, Any]) -> str:
 
 
 def video_style_guidance(card: Dict[str, Any], defaults: Dict[str, Any]) -> str:
-    """The style's look, written after its name in the opening line ("" for custom wording or no style).
+    """The style's look for the shot writer ("" for custom wording or no style).
 
     Python twin of ``miniMaxH3VideoStyleParts(...).guidance`` in ``web/music_video_builder/minimax_prompt.mjs``.
     """

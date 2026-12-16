@@ -11,6 +11,11 @@ import {
   STORY_BUILDER_TABS, cardForSpot, castWithoutImages, planSpotsFromMapping, referenceImageGaps, relinkStoryLocations,
   sceneRangeText, spotNameOfCard, storyBuilderBlocker, storyBuilderProgress, storySubjectCard,
 } from "./story_builder_data.mjs";
+import { applyAssetPlan, planKind, sheetViews } from "./asset_sheet.mjs";
+import { createStoryTimeline, srtContext } from "./story_timeline.mjs";
+import { createStoryTools } from "./story_tools.mjs";
+import { developmentDialog } from "./story_development.mjs";
+import { shotEditor } from "./shot_editor.mjs";
 import { normalizeMiniMaxH3Mode } from "./minimax_h3.mjs";
 import { applyStoryContinuationsToSegments } from "./story_continuation.mjs";
 import { applyStoryLocations } from "./story_locations_data.mjs";
@@ -18,12 +23,15 @@ import { fillStoryStamps, stampStory } from "./story_staleness.mjs";
 import {
   applySceneCast, applyStoryBookText, isStoryPersonCard, normalizeSpotMinScenes, normalizeStoryActs, normalizeStoryBook,
   clearAffectScene, ignoreAffectSuggestion, manualMoodEdit, normalizeAffectAnalysisId, normalizeStoryContinuationMode,
-  normalizeStoryScenePlan, normalizeStorySettings, normalizeStoryVideoStyle, planSegmentFields,
+  normalizeStoryScenePlan, normalizeStorySettings, normalizeStoryVideoStyle, performanceFields, planSegmentFields,
   resolveStoryContinuations, setMoodLocked, STORY_CAST_ROLES, STORY_CHAPTER_COLORS, STORY_FLOW_VERSION,
   STORY_RELATIONSHIP_TYPES, STORY_VIDEO_STYLES, storyBookToText, useAffectSuggestion,
 } from "./story_mode_data.mjs";
 import { normalizeTimelineMarkers } from "./timeline_state.mjs";
 import { AUDIO_AFFECT_ROUTES, audioAffectActionMessage, createAudioAffectController } from "./audio_affect.mjs";
+import { createVocalModeController } from "./vocal_mode.mjs";
+import { applyGeneratedSceneNotes, snapshotSceneNotes } from "./story_plan_notes.mjs";
+import { reviewVocalFraming } from "./vocal_framing_review.mjs";
 
 // Below the Reference Builder (100006) and Line Mapping windows, so the tools it opens appear on top.
 const STORY_BUILDER_Z = 100004;
@@ -119,6 +127,8 @@ function staleChip(label, reasons) {
 }
 
 export function createStoryBuilder({
+  applyScenePlan, checkShotSettings, validateShotPrompt, shotImages,
+  syncVideoTypeControl = () => {}, runSceneShots, shotContext, shotReferences, shotCues, removeSeedDraft,
   autoSaveSessionQuiet, createProgressWindow, createSceneBeats, createVideoPrompts, getLlmPayload, normalizeBuilderStoryLayer,
   openFluxReferenceBuilderModal, openLyricMappingWorkflowModal, openLyricReviewModal, openSceneDefaults, openStoryboardClassic,
   pushHistory, referenceBuilderPayload, render, state, storyboardScenePayload, syncInspector = () => {},
@@ -136,7 +146,7 @@ export function createStoryBuilder({
       acts: [["story_mode_acts", "Acts"]],
       scenes: [["story_mode_scene_plan", "Scene Plan"], ["story_mode_revise_scene", "Update From a Scene"]],
       places: [["story_mode_setting_looks", "Setting Look"], ["story_mode_spots", "Location Card"]],
-      prompts: [["story_mode_scene_beat", "Scene Beat"], ...minimax],
+      prompts: [["project_vocal_framing", "Project Vocal Framing"], ["story_mode_scene_beat", "Scene Beat"], ...minimax],
     }[tab] || [];
   }
 
@@ -211,7 +221,8 @@ export function createStoryBuilder({
   }
 
   function staleInput(storyLayer = layer()) {
-    return { layer: storyLayer, refs: normalizeFluxReferenceBuilder(state.fluxReferenceBuilder), segments: segments(), promptKey: promptKey() };
+    return { layer: storyLayer, refs: normalizeFluxReferenceBuilder(state.fluxReferenceBuilder), segments: segments(), promptKey: promptKey(),
+      sceneDefaults: state.builderStoryboardDefaults || {} };
   }
 
   // Out-of-date warnings are switched off: nothing is shown as out of date, and every Redo runs only the scenes you
@@ -331,8 +342,12 @@ export function createStoryBuilder({
   function applyPlanToProject(plan, acts) {
     plan = applyContinuations(plan, acts);
     const fields = Object.fromEntries(normalizeStoryScenePlan(plan).map((entry) => [entry.scene_id, planSegmentFields(entry.performance_mode)]));
+    const manualModes = Object.fromEntries(normalizeStoryScenePlan(plan)
+      .filter((entry) => entry.performance_mode_source === "manual")
+      .map((entry) => [entry.scene_id, entry.performance_mode]));
     for (const segment of segments()) {
       if (fields[segment.id]) Object.assign(segment, fields[segment.id]);
+      if (segment.vocal_mode_override && manualModes[segment.id]) segment.vocal_mode_override = manualModes[segment.id];
     }
     const refs = normalizeFluxReferenceBuilder(state.fluxReferenceBuilder);
     const subjectIds = (refs.subjects || []).filter(isStoryPersonCard).map((subject) => subject.id);
@@ -383,6 +398,7 @@ export function createStoryBuilder({
         // The project folder lets the step use the project's own Story Mode instructions.
         project_folder: projectFolder() || "",
         story_layer: layer(),
+        scene_defaults: state.builderStoryboardDefaults || {},
         scenes,
         reference_builder: referenceBuilderPayload(),
         timeline_markers: normalizeTimelineMarkers(state.timelineMarkers),
@@ -425,10 +441,15 @@ export function createStoryBuilder({
     for (const [index, act] of list.entries()) {
       const numbers = act.scene_ids.filter((id) => !sceneIds.length || sceneIds.includes(id)).map((id) => numberById[id]).filter(Boolean);
       const detail = `Act ${index + 1} of ${list.length}: ${act.title || act.id}\n${numbers.length ? `${sceneRangeText(numbers)} (${numbers.length} scene${numbers.length === 1 ? "" : "s"})` : "No scenes"}\n${done} of ${list.length} act${list.length === 1 ? "" : "s"} planned so far.`;
+      const targetIds = act.scene_ids.filter((id) => !sceneIds.length || sceneIds.includes(id));
+      const notesBefore = snapshotSceneNotes(segments(), targetIds);
       const data = await runStep("plan", { act_id: act.id, scene_ids: sceneIds, spot_min_scenes: spotMin, unload_after: index === list.length - 1 }, title, {
         progress, detail, from: (100 * index) / list.length, to: (100 * (index + 1)) / list.length,
       });
       if (!data?.story_layer) return done;
+      const notes = applyGeneratedSceneNotes(segments(), data.scene_note_updates, notesBefore);
+      if (notes.skipped.length) toast(`Notes changed while planning and were kept for ${sceneRangeText(sceneNumbers(notes.skipped))}.`, true);
+      if (data.scene_note_warnings?.length) toast(data.scene_note_warnings.join("\n"), true);
       const planned = applyPlanToProject(data.story_layer.story_scene_plan, acts);
       await saveLayer({ ...data.story_layer, story_scene_plan: planned }, "story builder act replanned", { plan: act.scene_ids });
       done += 1;
@@ -442,13 +463,35 @@ export function createStoryBuilder({
     return done;
   }
 
+  // Send this card and related story text without attaching images or the whole catalog.
+  async function requestAssetPlan(card, kind, viewsOnly, style = "") {
+    const current = layer();
+    const setting = normalizeStorySettings(current.story_settings).find(s => s.id === card.story_setting_id);
+    const story = normalizeStoryBook(current.story_book).chapters
+      .filter(ch => (setting && ch.setting_id === setting.id) || ch.paragraphs.some(p => p.includes(card.name)))
+      .flatMap(ch => ch.paragraphs).join("\n").slice(0, 2400);
+    const asset = {
+      name: card.name, kind: planKind(card, kind), description: card.description, story,
+      setting: setting?.look, style: style || current.story_tone_notes,
+      notes: [current.story_character_notes?.[card.id], card.face_description].filter(Boolean).join("\n"),
+      views_only: viewsOnly, plan: viewsOnly ? card.asset_plan : undefined,
+      legacy_right: sheetViews(card, kind).some(v => v.key === "right"),
+    };
+    return postJson("/vrgdg/storyboard/story_mode/asset", {
+      ...getLlmPayload(), asset, project_folder: projectFolder(), unload_after: true,
+    }, 20 * 60 * 1000);
+  }
+
   // Runs the locations step, merges the cards into the Reference Builder and maps every planned scene to its place.
   // Before any scene is planned it only makes cards for the places listed in the Story tab. With mapOnly (after planning)
   // it makes no card at all: scenes are mapped to the cards that exist. Returns the merge result.
-  async function buildPlaces({ styleTheme = null, regenerate = false, title = "Building the locations", mapOnly = false } = {}) {
+  async function buildPlaces({ styleTheme = null, regenerate = false, title = "Building the locations", mapOnly = false, fromBook = false, planViews = false } = {}) {
+    const folder = projectFolder();
     const theme = styleTheme ?? normalizeFluxReferenceBuilder(state.fluxReferenceBuilder).location_style_theme ?? "";
-    const data = await runStep("locations", { style_theme: theme, regenerate_looks: regenerate, map_only: mapOnly }, title);
-    if (!data?.locations) return null;
+    const data = await runStep("locations", { style_theme: theme, regenerate_looks: regenerate, map_only: mapOnly,
+      ...(fromBook ? { scenes: [], story_layer: { ...layer(), story_scene_plan: [], story_acts: [] } } : {}) }, title);
+    if (!data?.locations || folder !== projectFolder()) return null;
+    const oldIds = new Set((state.fluxReferenceBuilder?.locations || []).map(card => card.id));
     pushHistory();
     const merged = applyStoryLocations(normalizeFluxReferenceBuilder(state.fluxReferenceBuilder), data.locations, (taken) => {
       let id = "";
@@ -456,20 +499,77 @@ export function createStoryBuilder({
       taken.add(id);
       return id;
     }, regenerate);
+    if (fromBook && merged.refs.locations.length) merged.refs.cleared = false;
     merged.refs.location_style_theme = theme;
     state.fluxReferenceBuilder = normalizeFluxReferenceBuilder(merged.refs);
-    await saveLayer(data.story_layer || {}, "story builder locations", { places: true });
+    if (!await saveLayer(data.story_layer || {}, "story builder locations", fromBook ? null : { places: true })) return null;
+    if (!mapOnly && planViews) {
+      const targets = merged.refs.locations.filter(card => !oldIds.has(card.id));
+      if (targets.length) {
+        const progress = createProgressWindow("Planning location views", { zIndex: STORY_BUILDER_Z + 10 });
+        let stop = false;
+        progress.setActions?.([{ label: "Stop after this place", onClick: () => { stop = true; } }]);
+        try {
+          for (const [i, card] of targets.entries()) {
+            if (stop || folder !== projectFolder()) break;
+            progress.set(card.name + " (" + (i + 1) + "/" + targets.length + ")", i * 100 / targets.length);
+            const result = await requestAssetPlan(card, "location", false, theme);
+            if (folder !== projectFolder()) break;
+            const refs = normalizeFluxReferenceBuilder(state.fluxReferenceBuilder);
+            const target = refs.locations.find(item => item.id === card.id);
+            if (!target || target.asset_plan) continue;
+            applyAssetPlan(target, "location", result);
+            state.fluxReferenceBuilder = refs;
+            if (!await saveLayer({}, "story builder location views")) throw Error("Could not save " + card.name + ".");
+          }
+        } catch (error) {
+          toast("View planning stopped. You can finish each place on its slide. " + error.message, true);
+        } finally { progress.close(); }
+      }
+    }
     return merged;
   }
 
   // Writes new beats, then new video prompts, for these scenes from their current plan, so 7. Beats & Prompts shows the change.
   // Kept while the page is open: whether planning in the Scenes tab also rewrites those scenes' beats and prompts.
   let writeAfterPlan = false;
+  async function vocalFramingFindings(targets) {
+    const folder = projectFolder();
+    if (!folder) return [];
+    const wanted = new Set(targets);
+    const planById = Object.fromEntries(normalizeStoryScenePlan(layer().story_scene_plan).map((item) => [item.scene_id, item]));
+    const scenes = segments().filter((scene) => wanted.has(scene.id));
+    return (await Promise.all(scenes.map(async (scene) => {
+      const instruction = await postJson("/vrgdg/music_builder/get_instruction", {
+        project_folder: folder, key: "project_vocal_framing", scene_id: scene.id,
+      });
+      const number = segments().findIndex((item) => item.id === scene.id) + 1;
+      return reviewVocalFraming(scene, instruction.text, planById[scene.id]).map((finding) => ({ ...finding, number }));
+    }))).flat();
+  }
+
+  function findingsText(findings) {
+    return findings.map((finding) => `Scene ${finding.number} — ${finding.source}: ${finding.excerpt}`).join("\n\n");
+  }
+
+  async function confirmVocalReview(targets, stage) {
+    let findings;
+    try { findings = await vocalFramingFindings(targets); }
+    catch (error) {
+      toast(`Could not review vocal-framing guidance: ${String(error?.message || error)}. Generation stopped.`, true);
+      return false;
+    }
+    if (!findings.length) return true;
+    return window.confirm(`Possible vocal-framing conflicts (${stage}):\n\n${findingsText(findings)}\n\nThis is a text heuristic, not a timing check: wide shots outside vocal cues may be valid, and other conflicts may be missed. OK continues without changing these fields. Cancel stops so you can edit the scene and try again.`);
+  }
+
   async function writeBeatsAndPrompts(targets, { beats = true, prompts = true } = {}) {
     if (!targets.length) return;
+    if (!(await confirmVocalReview(targets, "before generation"))) return;
     if (beats) {
       await createSceneBeats({ overwrite: true, sceneIds: targets });
       await saveLayer({}, "story builder beats redone", { beats: targets });
+      if (!(await confirmVocalReview(targets, "after beat generation; beats are already saved"))) return;
     }
     if (!prompts) return;
     const withBeat = targets.filter((id) => String(segments().find((segment) => segment.id === id)?.story_beat || "").trim());
@@ -478,6 +578,7 @@ export function createStoryBuilder({
     else if (withBeat.length) {
       await createVideoPrompts({ sceneIds: withBeat, storyMode: true });
       await saveLayer({}, "story builder prompts redone", { prompts: withBeat });
+      await confirmVocalReview(withBeat, "after prompt generation; prompts are already saved");
     }
   }
 
@@ -489,7 +590,7 @@ export function createStoryBuilder({
     const overlay = el("div", "position:fixed;inset:0;background:rgba(2,6,23,.72);display:flex;align-items:center;justify-content:center;z-index:" + (STORY_BUILDER_Z + 20) + ";");
     const box = el("div", "background:#0b1424;border:1px solid #22d3ee;border-radius:10px;padding:16px;width:min(640px,92vw);max-height:90vh;overflow:auto;display:flex;flex-direction:column;gap:10px;color:#e2e8f0;");
     box.append(el("div", "font-size:16px;font-weight:900;", "Replan " + (act.title || act.id)));
-    box.append(el("div", "font-size:12px;color:#94a3b8;", "Your words steer the plan and the beat of every scene in this act. Leave a box empty to keep what is there."));
+    box.append(el("div", "font-size:12px;color:#94a3b8;", "Your words steer the plan and the beat of every scene in this act. Leave a box empty to keep what is there. Replanning replaces Director, Video and Planning Notes for the selected scenes."));
     const where = textarea(act.location_note || "", "Where it happens: describe the place, e.g. A narrow rooftop at dusk, wet from rain, neon signs below.", 70);
     const what = textarea(act.direction || "", "What must happen: a bit of story for this act, e.g. She finds the letter, hesitates, then burns it.", 100);
     box.append(el("div", "font-size:12px;font-weight:800;", "Location"), where, el("div", "font-size:12px;font-weight:800;", "Story for this act"), what);
@@ -559,14 +660,208 @@ export function createStoryBuilder({
     document.body.append(overlay);
   }
 
+  function openStoryDevelopment(onClose, working = {}) {
+    const folder = projectFolder();
+    if (!folder) return toast("Create or open a project to save story development.", true);
+    const current = layer();
+    const defaults = state.builderStoryboardDefaults || {};
+    const cards = storyCastCards()
+      .filter(c => c.description || c.image?.path || c.image?.data || c.refmod?.name || !/^(character|subject) \d+$/i.test(c.name))
+      .sort((a, b) => Number(b.id === current.story_main_cast_id) - Number(a.id === current.story_main_cast_id));
+    const describe = (card, notes) => [card.name, notes || card.description].filter(Boolean).join(": ").replace(/\s+/g, " ");
+    const refs = normalizeFluxReferenceBuilder(state.fluxReferenceBuilder);
+    const initial = {
+      premise: current.overall_story_idea || current.user_story_arc || "",
+      tone: current.story_tone_notes || "",
+      cast: cards.map(c => describe(c, current.story_character_notes?.[c.id])).join("\n") || state.wizardBetaDraft?.characters || "",
+      places: current.story_user_locations || refs.locations.map(c => describe(c)).join("\n") || state.wizardBetaDraft?.locationsText || "",
+      visual: defaults.global_consistency_phrase || "", camera: defaults.camera_guidance || "",
+      performance: defaults.character_guidance || "", editing: "", music: "",
+      telling: current.story_video_style || ({ speaking: "spoken", no_lip_sync: "story_only" }[state.videoType] || "music_video"),
+    };
+    const context = {
+      timed_notes: JSON.stringify(normalizeTimelineMarkers(state.timelineMarkers)),
+      story: working.story ?? current.story_book_text ?? "",
+      lyrics: state.lyricMapper?.source_text || "",
+      timeline: [
+        ...normalizeTimelineMarkers(state.timelineMarkers).map(m => [m.start, m.end, m.label, m.note]),
+        ...segments().map(s => [s.start, s.end, s.lyric_text || s.lyric_note || s.lyrics,
+          s.notes || s.director_note, s.i2v_notes || s.video_notes, s.planning_notes]),
+      ].map(parts => parts.filter(x => x != null && x !== "").join(" · ")).join("\n"),
+      context: JSON.stringify({ duration_seconds: state.audioDuration || state.duration, scene_count: segments().length, cast: cards.map(c => [c.id, c.name, c.description, current.story_cast_roles?.[c.id]]),
+        relationships: current.story_relationships, locations: refs.locations.map(c => describe(c)),
+        style: defaults.video_style, cut_frequency: defaults.minimax_h3_cut_frequency,
+        camera_speed: defaults.camera_motion_speed, lyric_strength: current.lyric_story_strength,
+        sound: state.wizardBetaDraft?.sound }),
+    };
+    function guard() {
+      if (projectFolder() !== folder) throw Error("Project changed. Reopen Story Development.");
+    }
+    async function save(data) {
+      guard();
+      const previous = state.storyDevelopment;
+      state.storyDevelopment = data;
+      try {
+        if (await autoSaveSessionQuiet("story development", { force: true }) === false) throw Error("Could not save the conversation. Check the project and retry.");
+      } catch (error) {
+        if (state.storyDevelopment === data) state.storyDevelopment = previous;
+        throw error;
+      }
+    }
+    async function approve(d, options, report) {
+      guard();
+      const b = d.brief;
+      const before = layer();
+      const fields = applyStoryBookText(before, d.story);
+      if (!fields.story_book.chapters.length || fields.story_book.chapters.some(c => !c.setting_id || !c.paragraphs.length)) {
+        throw Error("Each chapter needs a Chapter N: title line, Setting: name line and story text.");
+      }
+      fields.overall_story_idea = b.premise || fields.story_book.premise;
+      fields.story_tone_notes = [b.tone, b.music, b.editing].filter(Boolean).join("\n");
+      fields.story_video_style = b.telling;
+      fields.story_user_locations = b.places;
+      const next = normalizeFluxReferenceBuilder(state.fluxReferenceBuilder);
+      const targets = [];
+      if (options.cast && b.cast.trim()) {
+        const ids = [], notes = { ...before.story_character_notes }, roles = { ...before.story_cast_roles };
+        for (const line of b.cast.split("\n").filter(l => l.trim())) {
+          const [name, ...rest] = line.trim().split(":");
+          const description = rest.join(":").trim();
+          const key = name.trim().toLowerCase();
+          if (!key || key.length > 160) throw Error("Check cast names. Use Name: description on each line.");
+          let card = next.subjects.find(c => isStoryPersonCard(c) && !c.extra_reference_for && c.name.trim().toLowerCase() === key);
+          if (!card) {
+            card = storySubjectCard({ name, description }, "subject_" + Date.now() + "_" + ids.length);
+            next.subjects.push(card);
+            targets.push(["subjects", card.id]);
+          }
+          if (ids.includes(card.id)) throw Error("Repeated cast member: " + name);
+          if (description) notes[card.id] = description;
+          roles[card.id] = !ids.length ? "main" : roles[card.id] === "main" ? "supporting" : roles[card.id] || "supporting";
+          ids.push(card.id);
+        }
+        next.cleared = false;
+        Object.assign(fields, { story_cast_ids: ids, story_main_cast_id: ids[0], story_cast_roles: roles,
+          story_character_notes: notes, story_allow_new_cast: false });
+      }
+      if (fields.story_cast_ids?.length > 40) throw Error("Story Mode supports up to 40 cast members.");
+      pushHistory();
+      state.videoType = "story";
+      syncVideoTypeControl();
+      state.fluxReferenceBuilder = normalizeFluxReferenceBuilder(next);
+      if (options.defaults) {
+        const updated = { ...state.builderStoryboardDefaults };
+        if (b.visual) updated.global_consistency_phrase = b.visual;
+        if (b.camera) updated.camera_guidance = b.camera;
+        if (b.performance) updated.character_guidance = b.performance;
+        state.builderStoryboardDefaults = updated;
+      }
+      report("Saving approved story…");
+      if (!await saveLayer(fields, "approve developed story", { book: true })) throw Error("Story could not be saved to disk.");
+      const added = targets.length;
+      let locations = 0;
+      try {
+        if (options.places) {
+          guard();
+          report("Story saved · building locations…");
+          const old = new Set(next.locations.map(c => c.id));
+          // An earlier scene plan can belong to an entirely different book.
+          const merged = await buildPlaces({ fromBook: true, styleTheme: next.location_style_theme || b.visual });
+          if (!merged) throw Error("Finish building places on the Places tab.");
+          for (const card of merged.refs.locations) if (!old.has(card.id)) targets.push(["locations", card.id]);
+          locations = merged.added;
+        }
+        if (options.views) {
+          for (const [index, [list, id]] of targets.entries()) {
+            guard();
+            const kind = list === "locations" ? "location" : "subject";
+            const card = state.fluxReferenceBuilder[list].find(c => c.id === id);
+            if (!card || card.asset_plan) continue;
+            report("Story saved · planning " + card.name + " (" + (index + 1) + "/" + targets.length + ")");
+            const result = await requestAssetPlan(card, kind, false, b.visual);
+            guard();
+            const updated = normalizeFluxReferenceBuilder(state.fluxReferenceBuilder);
+            const target = updated[list].find(c => c.id === id);
+            if (!target || target.asset_plan) continue;
+            applyAssetPlan(target, kind, result);
+            state.fluxReferenceBuilder = updated;
+            if (!await saveLayer({}, "story development views")) throw Error("Could not save " + card.name);
+          }
+        }
+      } catch (error) {
+        return "Story saved. Asset planning stopped. " + error.message + " Continue in Cast or Places.";
+      }
+      return "Story saved · " + added + " new cast cards · " + locations + " new places. Review Acts next.";
+    }
+    const tools = createStoryTools({
+      segments, layer, refs: () => normalizeFluxReferenceBuilder(state.fluxReferenceBuilder),
+      getDevelopment: () => state.storyDevelopment,
+      shotCues, shotContext, shotReferences, shotImages, checkShotSettings, validateShotPrompt,
+      guard, mini: isMiniMax, pushHistory, render, save,
+      getSnapshot: () => postJson("/vrgdg/music_builder/timing_stems/planner/state",
+        { project_folder: folder, include_source: true }, 120000),
+      getAffect: () => getJson(AUDIO_AFFECT_ROUTES.scenes + "?project_folder=" + encodeURIComponent(folder)),
+    });
+    const timeline = applyScenePlan && createStoryTimeline({
+      state, guard, folder, post: postJson, snapshot: tools.snapshot, revision: getBuilderSessionSaveRevision,
+      applyScenePlan,
+      storyMatches: story => !!story?.trim() && applyStoryBookText(layer(), story).story_book_text === layer().story_book_text,
+      rebuild: async () => {
+        guard();
+        const data = await runStep("acts", {}, "Creating acts on the new timeline");
+        guard();
+        const acts = normalizeStoryActs(data?.story_layer?.story_acts);
+        if (!acts.length || !await saveLayer(data.story_layer, "story timeline acts", { acts: true })) {
+          throw Error("Finish creating the acts in step 5.");
+        }
+        const planned = await planActs(acts, acts, "Planning the new scenes");
+        if (planned !== acts.length) throw Error("Finish planning the remaining scenes in step 6.");
+      },
+    });
+    developmentDialog({
+      tools, timeline,
+      initial, saved: state.storyDevelopment, context, save, approve, onClose, mini: isMiniMax(),
+      warning: "Switch to Story Mode and save the story, premise, tone, performance and place notes. Existing images and cards stay in the project. Review any existing acts and scene plans after approval.",
+      request: async data => {
+        guard();
+        if (timeline && data.mode !== "shots") {
+          const source = await tools.snapshot();
+          guard();
+          data.approved_srt = srtContext(source);
+          if (data.approved_srt) {
+            data.context = JSON.stringify({ ...JSON.parse(context.context), scene_count: undefined,
+              existing_scene_count_for_lookups_only: tools.count(), duration_seconds: source.source.audio.duration_us / 1e6 });
+          }
+        }
+        const result = await postJson("/vrgdg/storyboard/story_mode/develop",
+          { ...getLlmPayload(), ...data, project_folder: folder, unload_after: true }, 20 * 60 * 1000);
+        guard();
+        return result;
+      },
+    });
+  }
+
   function openStoryBuilder(options = {}) {
     if (open) {
       open.show(options.tab || open.tab);
       return;
     }
     let activeTab = options.tab || "song";
-    let selectedSceneId = "";
+    let selectedSceneId = options.shotsFor || "";
+    let focusShots = options.shotsFor;
+    let shotEditors = [];
+    const promptDrafts = new Set();
+    function leavePromptEditors() {
+      if (promptDrafts.size && !window.confirm("Discard unsaved beat, prompt or direction edits? Choose Cancel to stay and save them.")) return false;
+      if (shotEditors.some(editor => editor.hasEdits()) &&
+          !window.confirm("Discard unsaved shot edits? Choose Cancel to stay and save them.")) return false;
+      promptDrafts.clear();
+      shotEditors = [];
+      return true;
+    }
     let hosted = null;
+    let buildingPlaces = false;
+    const slideMemory = {};
     const backdrop = el("div", `position:fixed;inset:0;z-index:${STORY_BUILDER_Z};background:rgba(0,0,0,.62);display:flex;align-items:stretch;justify-content:center;padding:18px;box-sizing:border-box;`);
     const shell = el("div", "width:min(1820px,calc(100vw - 36px));height:calc(100vh - 36px);box-sizing:border-box;border:1px solid #155e75;border-radius:10px;background:#111827;color:#e5e7eb;display:grid;grid-template-rows:auto auto auto minmax(0,1fr);overflow:hidden;font-family:system-ui,-apple-system,Segoe UI,sans-serif;");
     const header = el("div", "display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid #1f3b46;background:linear-gradient(180deg,#083344,#111827);");
@@ -589,12 +884,36 @@ export function createStoryBuilder({
     // preferences, and starts/cancels the local-signal job when the user asks. It never writes the
     // story, a prompt, a beat or a scene mood, and it stops polling on close or a song change.
     const audioAffect = createAudioAffectController({ getJson, postJson, projectFolder });
-
+    // Measured vocal mode: read-only review plus the project opt-in and an explicit Analyze. Applying a
+    // measured performance routes through this window's own plan save below, so it becomes the user's
+    // manual choice and a replan keeps it.
+    const vocalMode = createVocalModeController({
+      getJson,
+      postJson,
+      projectFolder,
+      onUsePerformance: async (sceneId, hint) => {
+        // Keep an explicit override even before this scene has a plan; planning can then honor it.
+        const plan = normalizeStoryScenePlan(layer().story_scene_plan);
+        const segment = segments().find((item) => item.id === sceneId);
+        if (!segment) throw new Error(`Scene ${sceneId} no longer exists.`);
+        pushHistory();
+        segment.vocal_mode_override = hint;
+        const next = plan.map((entry) => (
+          entry.scene_id === sceneId ? { ...entry, performance_mode: hint, performance_mode_source: "manual" } : entry));
+        if (plan.some((entry) => entry.scene_id === sceneId)) Object.assign(segment, planSegmentFields(hint));
+        if (!(await saveLayer({ story_scene_plan: next }, "story builder vocal mode performance"))) {
+          throw new Error("Could not save the scene performance; try saving again.");
+        }
+        show("scenes");
+      },
+    });
+    const vocalModeMeta = { loaded: false };
     const tabButtons = new Map();
     const progressBars = new Map();
     const staleBadges = new Map();
     // Scenes picked in the Beats & Prompts tab to redo; kept while the window is open.
     const picked = new Set();
+    let batchOpen = false;
     for (const tab of STORY_BUILDER_TABS) {
       const bar = el("div", "height:5px;border-radius:999px;background:#475569;");
       progressBars.set(tab.id, bar);
@@ -770,11 +1089,12 @@ export function createStoryBuilder({
     }
 
     function hostReferenceBuilder(container, focusedSection) {
-      hosted = openFluxReferenceBuilderModal({ focusedSection, host: container, onSaved: refreshProgress }) || null;
+      hosted = openFluxReferenceBuilderModal({ focusedSection, slideMemory, requestAssetPlan, host: container, onSaved: refreshProgress }) || null;
     }
 
     // Opens the Cast or Places tab and its Reference Builder's Generate Missing Images window.
     async function generateMissingImages(kind) {
+      if (buildingPlaces || hosted?.busy?.()) return toast("Wait for the current reference sheet to finish.", true);
       const tab = kind === "locations" ? "places" : "cast";
       if (activeTab !== tab || !hosted) await show(tab);
       if (kind === "locations") hosted?.generateMissingLocationImages?.();
@@ -882,8 +1202,10 @@ export function createStoryBuilder({
       const intro = card("Cast", "Add the main characters before writing the story so it can use their names. You can add more cast from the Story tab.");
       const missing = imageNotice("characters");
       if (missing) intro.append(missing);
-      const host = el("div", "flex:1 1 auto;min-height:560px;display:flex;");
-      content.append(intro, host);
+      const host = el("div", "flex:none;min-height:0;display:flex;");
+      const tools = el("details");
+      tools.append(el("summary", "cursor:pointer;color:#bae6fd;font-weight:700;", "Cast setup and missing images"), intro);
+      content.append(tools, host);
       hostReferenceBuilder(host, "subjects");
     }
 
@@ -1110,7 +1432,9 @@ export function createStoryBuilder({
           row(direction, rewrite));
       }
 
-      content.append(people, places, musicalCard, idea, own, book, chapters);
+      const develop = makeButton("Story Development", "primary");
+      develop.onclick = () => openStoryDevelopment((applied, replaced) => { if (replaced) pendingActEdits.clear(); if (applied) show("story"); }, { story: editor.value });
+      content.append(row(develop, el("small", "color:#b1c6de", "Develop the story in conversation, then review and apply the draft.")), people, places, musicalCard, idea, own, book, chapters);
     }
 
     // ---------------------------------------------------------------- Acts
@@ -1447,6 +1771,24 @@ export function createStoryBuilder({
       let reviseFromScene = null;
       const top = card("Scene plan", "Every scene gets its part of the act, a spot inside the chapter's setting, a mood and a performance. Your notes win over the story.");
       const planAll = makeButton(Object.keys(plan).length ? "Replan All Scenes" : "Plan All Scenes", "primary");
+
+      // Measured vocal mode: opt-in, explicit status, explicit Analyze and a per-scene/per-cue review.
+      // Loading is lazy (once per open window) so a re-render never fetches again; the panel has its own
+      // Refresh. Applying a mode goes through onUsePerformance, which saves the plan as the user's choice.
+      if (!vocalModeMeta.loaded) {
+        vocalModeMeta.loaded = true;
+        vocalMode.load().catch((error) => console.warn("[VRGDG Vocal Mode] Could not load state:", error));
+      }
+      // Local scene numbering: the plan's own map is built further down this function. The holder is
+      // mounted so the panel repaints itself when its state arrives, without re-rendering the whole tab.
+      const vocalModeNumbers = Object.fromEntries(all.map((segment, index) => [segment.id, index + 1]));
+      const vocalModeHolder = el("div");
+      content.append(vocalModeHolder);
+      const manualPerformance = Object.fromEntries(all.map((segment) => {
+        const entry = plan[segment.id];
+        return [segment.id, entry?.performance_mode_source === "manual" ? entry.performance_mode : segment.vocal_mode_override || ""];
+      }));
+      vocalMode.mount(vocalModeHolder, { numberById: vocalModeNumbers, scenes: all, manualPerformance });
       const planAllBase = Object.keys(plan).length ? "Replan All Scenes" : "Plan All Scenes";
       const affectBatchNote = el("div", "font-size:11px;color:#94a3b8;line-height:1.45;", "",);
       const syncAffectPlanCopy = () => {
@@ -1483,7 +1825,19 @@ export function createStoryBuilder({
         show("scenes");
       };
       // Save sits at the top with the plan buttons, so it is reachable without scrolling past every scene.
-      const topActions = row(planAll, resetPlan);
+      const reviewFraming = makeButton("Review Vocal Framing");
+      reviewFraming.title = "Read-only text review of shot types, scene direction, beats and saved prompts against the project's vocal-framing guidance.";
+      reviewFraming.onclick = async () => {
+        reviewFraming.disabled = true;
+        try {
+          const findings = await vocalFramingFindings(segments().map((scene) => scene.id));
+          window.alert(findings.length
+            ? `Possible vocal-framing conflicts:\n\n${findingsText(findings)}\n\nReview each scene manually. A wide shot outside a vocal cue can be valid; this text check can miss conflicts. No scenes were changed.`
+            : "No potential conflicts were flagged. This check only runs where the project has recognizable close-up/no-wide vocal guidance; it cannot verify shot timing or guarantee compliance. No scenes were changed.");
+        } catch (error) { toast(`Vocal-framing review failed: ${String(error?.message || error)}`, true); }
+        finally { reviewFraming.disabled = false; }
+      };
+      const topActions = row(planAll, resetPlan, reviewFraming);
       const loopLabel = el("label", "display:flex;gap:6px;font-size:12px;color:#e2e8f0;align-items:center;cursor:pointer;");
       const loop = document.createElement("input");
       loop.type = "checkbox";
@@ -1992,6 +2346,15 @@ export function createStoryBuilder({
           };
           story.append(row(update, redo));
         }
+        const defaultFields = [["video_style", "Visual style"], ["performance_style", "Performance"],
+          ["camera_flow", "Camera flow"], ["camera_motion_speed", "Camera speed"],
+          ["character_motion_speed", "Character speed"], ["temporal_world_effect", "World effect"],
+          ["fx_preset", "FX"], ["minimax_h3_cut_frequency", "Cut frequency"], ["minimax_h3_cut_style", "Cut style"]];
+        const savedDefaults = segment.scene_defaults || {};
+        const projectDefaults = state.builderStoryboardDefaults || {};
+        const defaultSummary = defaultFields.filter(([key]) => (savedDefaults[key] ?? projectDefaults[key]) != null)
+          .map(([key, label]) => `${label}: ${savedDefaults[key] ?? projectDefaults[key]} (${Object.hasOwn(savedDefaults, key) ? "scene-saved" : "project default"})`).join(" · ");
+        if (defaultSummary) story.append(el("div", "font-size:12px;color:#94a3b8;", `Scene Defaults: ${defaultSummary}. Scene-saved values may be copies of earlier defaults; other scene controls can also affect the prompt.`));
         const director = textarea(segment.timeline_note, "Director note: how you want this scene made", 40);
         const video = textarea(segment.i2v_notes, "Video note: motion and action", 40);
         const planning = textarea(segment.notes, "Planning note", 34);
@@ -2083,7 +2446,9 @@ export function createStoryBuilder({
               ? spotNameOfCard(placeCards.find((place) => place.id === item.spot.value), settingList)
               : item.entry.spot,
             ...moodEdit(item),
-            performance_mode: item.performance.value,
+            // The performance is diffed like the mood: a real change is the user's own and survives a replan;
+            // an unchanged value keeps its source, so a measured suggestion can never become a silent edit.
+            ...performanceFields(item.entry, item.performance.value),
             continues_previous: on,
             continuation_source: manual ? "manual" : item.entry.continuation_source,
             continuation_direction: item.direction ? item.direction.value.trim() : item.entry.continuation_direction,
@@ -2203,13 +2568,27 @@ export function createStoryBuilder({
       regenerateBox.type = "checkbox";
       regenerate.append(regenerateBox, document.createTextNode("Rewrite setting looks and card text"));
       const hasPlan = normalizeStoryScenePlan(current.story_scene_plan).length > 0;
+      const autoPlan = el("label", "display:flex;gap:6px;font-size:12px;align-items:center;");
+      const planBox = document.createElement("input");
+      planBox.type = "checkbox";
+      planBox.checked = isMiniMax();
+      autoPlan.append(planBox, document.createTextNode("Plan layout and four view prompts for each new place (one extra LLM call per place)"));
       const build = makeButton("Build Locations From Story", "primary");
       build.disabled = Boolean(blocked);
       build.onclick = async () => {
         // Save and close the hosted Reference Builder first. It holds its own copy of the cards, and saving that
         // copy after the build would overwrite the new locations.
-        await leaveHostedTab();
-        const merged = await buildPlaces({ styleTheme: theme.value, regenerate: regenerateBox.checked });
+        if (buildingPlaces || hosted?.busy?.()) return toast("Wait for the current reference sheet to finish.", true);
+        let merged;
+        buildingPlaces = true;
+        build.disabled = true;
+        try {
+          await leaveHostedTab();
+          merged = await buildPlaces({ styleTheme: theme.value, regenerate: regenerateBox.checked, planViews: planBox.checked });
+        } finally {
+          buildingPlaces = false;
+          build.disabled = false;
+        }
         if (!merged) {
           show("places");
           return;
@@ -2220,7 +2599,7 @@ export function createStoryBuilder({
         // Location images are made from the Places tab's button when you want them, never opened for you.
         show("places");
       };
-      top.append(makeField("Style and theme", theme), row(regenerate, build));
+      top.append(makeField("Style and theme", theme), row(regenerate, ...(isMiniMax() ? [autoPlan] : []), build));
       const placeReasons = staleness().places;
       const stalePlaces = Object.keys(placeReasons);
       if (stalePlaces.length) {
@@ -2246,8 +2625,11 @@ export function createStoryBuilder({
         toast("Setting looks saved.");
       };
       looks.append(row(saveLooks));
-      const host = el("div", "flex:1 1 auto;min-height:560px;display:flex;");
-      content.append(top, looks, host);
+      const host = el("div", "flex:none;min-height:0;display:flex;");
+      const tools = el("details");
+      tools.open = !refs.locations.length;
+      tools.append(el("summary", "cursor:pointer;color:#bae6fd;font-weight:700;", "Build locations from story and edit setting looks"), top, looks);
+      content.append(tools, host);
       hostReferenceBuilder(host, "locations");
     }
 
@@ -2260,20 +2642,22 @@ export function createStoryBuilder({
       const withBeat = all.filter((segment) => String(segment.story_beat || "").trim()).length;
       const withPrompt = all.filter((segment) => String(segment[promptKey] || "").trim()).length;
       // Runs a beat or prompt task, then marks the scenes whose beat or prompt it rewrote as up to date.
-      const runAndRefresh = async (task, kind = "beats") => {
+      const runAndRefresh = async (task, kind = "beats", ids = all.map((segment) => segment.id)) => {
+        if (!(await confirmVocalReview(ids, `before ${kind} generation`))) return;
         const key = kind === "beats" ? "story_beat" : promptKey;
         const before = Object.fromEntries(segments().map((segment) => [segment.id, String(segment[key] || "")]));
         await task();
         const redone = segments().filter((segment) => String(segment[key] || "").trim() && String(segment[key] || "") !== before[segment.id])
           .map((segment) => segment.id);
         if (redone.length) await saveLayer({}, `story builder ${kind} redone`, { [kind]: redone });
+        if (redone.length) await confirmVocalReview(redone, `after ${kind} generation; changes are already saved`);
         show("prompts");
       };
 
       const beats = card("Scene beats", `${withBeat} of ${all.length} scenes have a beat. Each beat follows its scene's part of the story and its spot; the lyric only sets the mood.`);
       const missingBeats = makeButton("Create Missing Beats", "primary");
       missingBeats.disabled = Boolean(blocked);
-      missingBeats.onclick = () => runAndRefresh(() => createSceneBeats({ overwrite: false }));
+      missingBeats.onclick = () => runAndRefresh(() => createSceneBeats({ overwrite: false }), "beats", all.filter((s) => !String(s.story_beat || "").trim()).map((s) => s.id));
       const allBeats = makeButton("Recreate All Beats");
       allBeats.disabled = Boolean(blocked);
       allBeats.onclick = () => {
@@ -2318,20 +2702,20 @@ export function createStoryBuilder({
       // Redo only the out-of-date scenes plus any the user ticks, so the rest keep their beats and prompts.
       const stale = staleness();
       for (const id of [...picked]) if (!all.some((segment) => segment.id === id)) picked.delete(id);
-      const pickCard = card("Redo ticked scenes", "Tick scenes in the list below, then redo their beats or prompts. Each scene also has its own Redo Beat and Redo Prompt. Every other scene keeps its beat and prompt.");
+      const pickCard = card("Redo ticked scenes", "Tick Redo on each scene you want to include. Out-of-date scenes are included automatically.");
       const hasBeat = (id) => String(all.find((segment) => segment.id === id)?.story_beat || "").trim();
       const beatIds = () => all.map((segment) => segment.id).filter((id) => stale.beats[id] || picked.has(id));
       const promptIds = () => all.map((segment) => segment.id).filter((id) => (stale.prompts[id] || picked.has(id)) && hasBeat(id));
-      const pickBoxes = [];
+
       const pickedText = el("div", "font-size:12px;color:#94a3b8;");
-      const runPicked = (task, kind) => {
+      const runPicked = (task, kind, ids) => {
         picked.clear();
-        return runAndRefresh(task, kind);
+        return runAndRefresh(task, kind, ids);
       };
       const redoBeats = makeButton("Redo Beats", "primary");
       redoBeats.onclick = () => {
         const ids = beatIds();
-        runPicked(() => createSceneBeats({ overwrite: true, sceneIds: ids }), "beats");
+        runPicked(() => createSceneBeats({ overwrite: true, sceneIds: ids }), "beats", ids);
       };
       const redoPrompts = makeButton("Redo Prompts", "primary");
       redoPrompts.onclick = () => {
@@ -2341,12 +2725,12 @@ export function createStoryBuilder({
           toast(`${sceneRangeText(noImage)} ${noImage.length === 1 ? "has" : "have"} no character or location image, and Reference to Video needs one. Make the missing images first.`, true);
           return;
         }
-        runPicked(() => createVideoPrompts({ sceneIds: ids, storyMode: true }), "prompts");
+        runPicked(() => createVideoPrompts({ sceneIds: ids, storyMode: true }), "prompts", ids);
       };
       const clearPicks = makeButton("Clear Ticks");
       clearPicks.onclick = () => {
         picked.clear();
-        for (const { box } of pickBoxes) box.checked = false;
+        for (const editor of editors.values()) editor.pickBox.checked = false;
         drawPicked();
       };
       const scenesText = (ids) => (ids.length ? sceneRangeText(sceneNumbers(ids)) : "none");
@@ -2358,25 +2742,72 @@ export function createStoryBuilder({
         redoBeats.disabled = Boolean(blocked) || !beatsToRun.length;
         redoPrompts.disabled = Boolean(blocked) || !promptsToRun.length;
         clearPicks.style.display = picked.size ? "" : "none";
+        summary.textContent = `Batch tools    ·    ${withBeat}/${all.length} beats    ·    ${withPrompt}/${all.length} video prompts    ·    ${picked.size} ticked`;
+        all.forEach((scene, i) => {
+          selector.options[i].textContent = sceneLabel(scene, i);
+        });
         pickedText.textContent = `Beats: ${scenesText(beatsToRun)}. Prompts: ${scenesText(promptsToRun)}.`;
       };
       pickCard.append(row(redoBeats, redoPrompts, clearPicks), pickedText);
 
-      const list = card("Scenes", "Edit any beat, prompt or continuation direction, then save.");
-      // Save sits at the top of the list, above every scene.
-      const listActions = row();
-      list.append(listActions);
+      const batch = el("details", "flex:none;border:1px solid #334155;border-radius:8px;background:#0f172a;");
+      const summary = el("summary", "cursor:pointer;font-size:13px;font-weight:700;color:#bae6fd;padding:10px 12px;");
+      const tools = el("div", "display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:10px;padding:0 10px 10px;overflow-wrap:anywhere;");
+      tools.append(beats, prompts, pickCard);
+      batch.append(summary, tools);
+      batch.open = batchOpen;
+      batch.ontoggle = () => { batchOpen = batch.open; };
+
       const plan = Object.fromEntries(normalizeStoryScenePlan(current.story_scene_plan).map((entry) => [entry.scene_id, entry]));
       const actTitles = Object.fromEntries(normalizeStoryActs(current.story_acts).map((act) => [act.id, act.title]));
-      const editors = all.map((segment, index) => {
+      // Mount only the active slide. Retain visited editors so drafts and shot choices survive navigation.
+      const editors = new Map();
+      const slide = el("div", "flex:none;min-width:0;");
+      function sceneLabel(scene, i) {
+        const excerpt = String(scene.story_beat || scene.lyric_text || plan[scene.id]?.spot || "Instrumental").replace(/\s+/g, " ").trim();
+        const status = [promptDrafts.has(scene.id) && "Edited", picked.has(scene.id) && "✓", (stale.beats[scene.id] || stale.prompts[scene.id]) && "Out of date",
+          fromById[scene.id] && "Continued", !scene.story_beat?.trim() ? "No beat" : !scene[promptKey]?.trim() && "No prompt"];
+        return [`Scene ${i + 1} of ${all.length}`, clock(scene.start), ...status, excerpt.length > 85 ? excerpt.slice(0, 84) + "…" : excerpt].filter(Boolean).join(" · ");
+      }
+      const selector = makeSelect(all.map(scene => scene.id), selectedSceneId);
+      selector.setAttribute("aria-label", "Select scene beat");
+      selector.style.cssText += "flex:1 1 180px;min-width:0;width:auto;color:#cffafe;font-weight:700;background:#0b1829;border-color:#155e75;";
+      const previous = makeButton("← Previous");
+      const next = makeButton("Next →");
+      const save = makeButton("Save Beats And Prompts", "primary");
+      const nav = row(previous, selector, next, save);
+      nav.style.cssText += "position:sticky;top:-14px;z-index:3;background:#111827;padding:10px 0;border-bottom:1px solid #334155;flex:none;";
+      let active = -1;
+      function jump(index) {
+        if (!all[index] || index === active) return;
+        stopSceneAudio();
+        for (const video of slide.querySelectorAll("video")) video.pause();
+        active = index;
+        const scene = all[index];
+        selector.value = scene.id;
+        previous.disabled = !index;
+        next.disabled = index === all.length - 1;
+        selectScene(scene.id);
+        side.scrollTop = content.scrollTop = 0;
+        if (!editors.has(scene.id)) editors.set(scene.id, makeEditor(scene, index));
+        slide.textContent = "";
+        slide.append(editors.get(scene.id).item);
+      }
+      previous.onclick = () => jump(active - 1);
+      next.onclick = () => jump(active + 1);
+      selector.onchange = () => jump(all.findIndex(scene => scene.id === selector.value));
+
+      function makeEditor(segment, index) {
         const entry = plan[segment.id] || {};
         const item = el("div", "border:1px solid #1e293b;border-radius:7px;padding:8px;display:flex;flex-direction:column;gap:6px;");
         const head = el("button", "border:0;background:transparent;color:#cffafe;text-align:left;padding:0;font-size:12px;font-weight:800;cursor:pointer;",
           `Scene ${index + 1} (${clock(segment.start)} - ${clock(segment.end)})  ${[actTitles[entry.act_id], entry.spot, entry.performance_mode].filter(Boolean).join(" · ")}`);
         head.type = "button";
         head.onclick = () => selectScene(segment.id);
-        const beat = autoGrow(textarea(segment.story_beat, "No beat yet.", 50));
-        const prompt = autoGrow(textarea(segment[promptKey], "No video prompt yet.", 70));
+        const beat = textarea(segment.story_beat, "No beat yet.", 90);
+        beat.style.height = "14vh";
+        const prompt = textarea(segment[promptKey], "No video prompt yet.", 155);
+        prompt.style.height = "32vh";
         const from = fromById[segment.id];
         const beatStale = stale.beats[segment.id];
         const promptStale = stale.prompts[segment.id];
@@ -2402,12 +2833,12 @@ export function createStoryBuilder({
         };
         pickLabel.append(pickBox, document.createTextNode("Redo"));
         pickLabel.title = "Add this scene to Redo Beats and Redo Prompts.";
-        pickBoxes.push({ id: segment.id, box: pickBox });
+
         // This scene alone: every other scene keeps its beat and prompt.
         const oneBeat = makeButton("Redo Beat");
         oneBeat.title = "Write a new beat for this scene only, from its plan, characters, clothing and props.";
         oneBeat.disabled = Boolean(blocked);
-        oneBeat.onclick = () => runAndRefresh(() => createSceneBeats({ overwrite: true, sceneIds: [segment.id] }), "beats");
+        oneBeat.onclick = () => runAndRefresh(() => createSceneBeats({ overwrite: true, sceneIds: [segment.id] }), "beats", [segment.id]);
         const onePrompt = makeButton("Redo Prompt");
         onePrompt.title = "Write a new video prompt for this scene only, from the beat shown here.";
         onePrompt.disabled = Boolean(blocked) || (required && gaps.scenes.includes(index + 1));
@@ -2419,28 +2850,74 @@ export function createStoryBuilder({
           }
           // A beat edited here and not saved yet is what the prompt is written from.
           segment.story_beat = edited;
-          runAndRefresh(() => createVideoPrompts({ sceneIds: [segment.id], storyMode: true }), "prompts");
+          runAndRefresh(() => createVideoPrompts({ sceneIds: [segment.id], storyMode: true }), "prompts", [segment.id]);
         };
         item.append(row(pickLabel, head, oneBeat, onePrompt), el("div", "font-size:11px;color:#94a3b8;", `Lyric (mood): ${segment.lyric_text || "[instrumental]"}`),
-          el("div", "font-size:11px;color:#94a3b8;", "Beat"), beat, el("div", "font-size:11px;color:#94a3b8;", "Video prompt"), prompt);
+          el("div", "font-size:11px;color:#94a3b8;", "Beat"), beat);
+        const promptBlock = el("div");
+        promptBlock.append(el("div", "font-size:11px;color:#94a3b8;", "Video prompt"), prompt);
         let direction = null;
         if (from) {
           direction = autoGrow(textarea(entry.continuation_direction, "What happens once the carried-on moment settles.", 36));
           item.append(el("div", `font-size:11px;color:${MASKED_COLOR};`, `Continuation direction (rewritten into the prompt from Scene ${from}'s last frame at render)`), direction);
         }
-        list.append(item);
-        return { segment, beat, prompt, direction };
-      });
-      const save = makeButton("Save Beats And Prompts", "primary");
+        const shots = promptKey === "minimax_h3_prompt" && runSceneShots ? shotEditor({
+          scene: segment, prompt, promptBlock, el, row, textarea, sceneNumber: index + 1,
+          removeSeedDraft,
+          previewSeed: (plan, shotIndex, seed, set) =>
+            runSceneShots(segment, plan, "hunt", shotIndex, shotCues(segment), { set }, seed),
+          getDevelopment: () => state.storyDevelopment,
+          getContext: () => shotContext(segment),
+          getReferences: () => shotReferences?.(segment),
+          getCues: () => shotCues(segment),
+          save: async commit => {
+            pushHistory();
+            commit();
+            if (await autoSaveSessionQuiet("save scene shot plan", { force: true }) === false) {
+              throw Error("Shot plan could not be saved. Check the project folder and save revision.");
+            }
+          },
+          run: async (plan, action, shotIndex) => {
+            const progress = createProgressWindow("Scene " + (index + 1) + " · Shots", { zIndex: STORY_BUILDER_Z + 10, runnerAware: false });
+            try {
+              await runSceneShots(segment, plan, action, shotIndex, shotCues(segment), progress);
+            } finally {
+              progress.close();
+            }
+          },
+        }) : null;
+        if (shots) {
+          shotEditors.push(shots);
+          item.append(shots.root);
+          if (focusShots && segment.id === focusShots) {
+            focusShots = "";
+            requestAnimationFrame(() => {
+              shots.expand();
+              shots.root.style.scrollMarginTop = (nav.offsetHeight + 8) + "px";
+              shots.root.scrollIntoView({ block: "start" });
+            });
+          }
+        }
+        item.append(promptBlock);
+        const fields = [beat, prompt, direction].filter(Boolean).map(field => [field, field.value]);
+        const markDraft = () => {
+          if (fields.some(([field, initial]) => field.value !== initial)) promptDrafts.add(segment.id);
+          else promptDrafts.delete(segment.id);
+          selector.options[index].textContent = sceneLabel(segment, index);
+        };
+        for (const [field] of fields) field.addEventListener("input", markDraft);
+        return { item, segment, beat, prompt, direction, shots, pickBox };
+      }
       save.onclick = async () => {
         pushHistory();
-        const directions = Object.fromEntries(editors.filter((item) => item.direction).map((item) => [item.segment.id, item.direction.value.trim()]));
+        const directions = Object.fromEntries([...editors.values()].filter((item) => item.direction).map((item) => [item.segment.id, item.direction.value.trim()]));
         if (Object.keys(directions).length) {
           const nextPlan = normalizeStoryScenePlan(layer().story_scene_plan).map((entry) => (
             entry.scene_id in directions ? { ...entry, continuation_direction: directions[entry.scene_id] } : entry));
           await saveLayer({ story_scene_plan: applyContinuations(nextPlan, normalizeStoryActs(layer().story_acts)) }, "story builder continuation directions");
         }
-        for (const { segment, beat, prompt } of editors) {
+        for (const { segment, beat, prompt, shots } of editors.values()) {
+          shots?.commit();
           segment.story_beat = beat.value.trim();
           const text = prompt.value.trim();
           if (text !== String(segment[promptKey] || "").trim()) {
@@ -2451,13 +2928,21 @@ export function createStoryBuilder({
         render();
         // Autosave copies the inspector's prompt box into the selected scene; show the edited prompt there first.
         syncInspector();
-        await autoSaveSessionQuiet("story builder beats and prompts edited");
+        if (await autoSaveSessionQuiet("story builder beats and prompts edited", { force: true }) === false) {
+          toast("Could not save. Check the project folder and save revision.", true);
+          return;
+        }
+        promptDrafts.clear();
         toast("Beats and prompts saved.");
         show("prompts");
       };
-      listActions.append(save);
       drawPicked();
-      content.append(beats, prompts, pickCard, list);
+      if (all.length) {
+        content.append(nav, batch, slide);
+        jump(Math.max(0, all.findIndex(scene => scene.id === selectedSceneId)));
+      } else {
+        content.append(batch, card("No scenes yet", "Create scenes in Step 6 to start editing beats and prompts."));
+      }
     }
 
     const renderers = {
@@ -2466,6 +2951,8 @@ export function createStoryBuilder({
     };
 
     async function show(tabId) {
+      if (buildingPlaces || hosted?.busy?.()) return toast("Wait for the current reference sheet to finish.", true);
+      if (!leavePromptEditors()) return;
       stopSceneAudio();
       await leaveHostedTab();
       audioAffect.release();
@@ -2489,6 +2976,8 @@ export function createStoryBuilder({
     }
 
     async function closeStoryBuilder() {
+      if (buildingPlaces || hosted?.busy?.()) return toast("Wait for the current reference sheet to finish.", true);
+      if (!leavePromptEditors()) return;
       stopSceneAudio();
       await leaveHostedTab();
       audioAffect.destroy();
@@ -2503,5 +2992,5 @@ export function createStoryBuilder({
     show(activeTab);
   }
 
-  return { openStoryBuilder };
+  return { openStoryBuilder, openStoryDevelopment };
 }

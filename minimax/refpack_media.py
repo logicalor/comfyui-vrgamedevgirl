@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Tuple
 from .refpack_build import Member
 from .refmod_studio import (
     DEFAULT_QUALITY, FIXED_SETTINGS, QUALITY_SCALES, _ensure_progress_context, _extract_class, _load_video_vae,
-    prepare_images,
+    prepare_images, resolve_vae_name,
 )
 
 AUDIO_VAE_NAME = "minimax_h3_audio_vae_fp32.safetensors"
@@ -62,15 +62,12 @@ class MediaEncoder:
 
     def audio_vae(self) -> Any:
         if self._audio_vae is None:
-            import folder_paths
             import nodes
 
-            if AUDIO_VAE_NAME not in folder_paths.get_filename_list("vae"):
-                raise FileNotFoundError(f"The MiniMax H3 audio VAE '{AUDIO_VAE_NAME}' was not found in models/vae.")
-            self._audio_vae = nodes.VAELoader().load_vae(AUDIO_VAE_NAME)[0]
+            self._audio_vae = nodes.VAELoader().load_vae(resolve_vae_name(AUDIO_VAE_NAME))[0]
         return self._audio_vae
 
-    def _extract(self, role: str, label: str, **inputs: Any) -> Member:
+    def _extract_mod(self, role: str, label: str, **inputs: Any) -> Any:
         extract = _extract_class()
         _ensure_progress_context()
         settings = {**FIXED_SETTINGS, "identity": 0, **inputs}
@@ -78,8 +75,17 @@ class MediaEncoder:
             name=label, mode="encode", concept_type=_EXTRACT_CONCEPTS[role], vae=self.video_vae(), description="",
             save=False, subfolder="", **settings,
         )
-        mod = output[0][0][0]
+        return output[0][0][0]
+
+    def _extract(self, role: str, label: str, **inputs: Any) -> Member:
+        mod = self._extract_mod(role, label, **inputs)
         return Member(mod.metadata(), mod.latent)
+
+    def scene_image(self, path: str, label: str, vae: Any) -> Any:
+        """Encode one transient reference with the render graph's VAE and the Studio image settings."""
+        self._video_vae = vae
+        tensors, _ = prepare_images([_existing(path, IMAGE_EXTENSIONS, "Image")], [None], self.quality)
+        return self._extract_mod("object", label, refs_bundle=tensors)
 
     def _image(self, source: Dict[str, Any], role: str, label: str) -> Tuple[List[Member], Any]:
         from PIL import Image

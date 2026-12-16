@@ -1,3 +1,4 @@
+import { sheetPrompt } from "./asset_sheet.mjs";
 import { buildBrowserImagePrompt } from "../VRGDG_BrowserImageBridge.js";
 import { getJson, postJson, queueWorkflowPrompt, waitForImages } from "./comfy_api.mjs";
 import { llmText, makeButton, makeField, makeInput, makeSearchableLoraPicker, makeSelect, toast } from "./controls.mjs";
@@ -580,7 +581,7 @@ export function createReferenceGeneration({
       const promptJobs = [];
       for (let index = 0; index < missingLocations.length; index += 1) {
         const { location } = missingLocations[index];
-        const sourceText = `${location.name || ""}\n${location.description || ""}`.trim();
+        const sourceText = location.asset_plan ? sheetPrompt(location, "location", 0) : `${location.name || ""}\n${location.description || ""}`.trim();
         const isLastPrompt = index === missingLocations.length - 1;
         const percent = 6 + Math.round((index / Math.max(1, missingLocations.length)) * 34);
         const message = `Creating location prompts with Gemma...\n${index + 1}/${missingLocations.length}: ${location.name || `Location ${index + 1}`}\n${gemmaRunnerLine()}`;
@@ -732,7 +733,7 @@ export function createReferenceGeneration({
       const promptJobs = [];
       for (let index = 0; index < missingSubjects.length; index += 1) {
         const { subject } = missingSubjects[index];
-        const sourceText = `${subject.name || ""}\n${subject.reference_type ? `Reference type: ${subject.reference_type}` : ""}\n${subject.description || ""}`.trim();
+        const sourceText = subject.asset_plan ? sheetPrompt(subject, "subject", 0) : `${subject.name || ""}\n${subject.reference_type ? `Reference type: ${subject.reference_type}` : ""}\n${subject.description || ""}`.trim();
         const percent = 6 + Math.round((index / Math.max(1, missingSubjects.length)) * 34);
         const message = `Creating subject prompts with Gemma...\n${index + 1}/${missingSubjects.length}: ${subject.name || `Subject ${index + 1}`}\n${gemmaRunnerLine()}`;
         setInlineProgress(message, percent);
@@ -1140,7 +1141,7 @@ export function createReferenceGeneration({
   }
 
   function createFluxReferenceWithZImage(referenceType, target, sourceText, name = "") {
-    const text = String(sourceText || "").trim();
+    const text = target?.asset_plan ? sheetPrompt(target, referenceType, 0) : String(sourceText || "").trim();
     const generatorControls = buildReferenceGeneratorControls();
     const subjectOptionsCard = document.createElement("div");
     subjectOptionsCard.style.cssText = "border:1px solid #334155;border-radius:8px;background:#0f172a;padding:12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:12px;align-items:start;";

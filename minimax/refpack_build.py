@@ -196,6 +196,7 @@ def build_pack(payload: Dict[str, Any], media: Any = None) -> Dict[str, Any]:
                     member, f"{spec['name']} - {part['id']}{suffix}", part["role"], part["description"]))
             parts.append({
                 "id": part["id"], "role": part["role"], "label": part["label"], "description": part["description"],
+                **({"alias": part["alias"]} if part.get("alias") else {}),
                 "default": part["default"], "members": indices,
                 "from": [_source_note(source) for source in part["sources"]],
                 **({"pose": True} if any(member.pose for member in collected) else {}),

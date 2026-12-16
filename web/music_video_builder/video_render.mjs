@@ -1,4 +1,7 @@
+import { runShotJob } from "./shot_render.mjs";
+import { currentTake, shotLimit, shotStates } from "./shot_plan.mjs";
 import { assertMiniMaxLorasInstalled } from "./minimax_lora_validation.mjs";
+import { api } from "../../../scripts/api.js";
 import { cloneSceneAsOverlay, overlayClipIsEnabled } from "../VRGDG_OverlayTrack.js";
 import { seedanceSceneAudioInput, seedanceSettings, seedanceStitchAudioItems, validateApiVideoScene } from "./api_video.mjs";
 import {
@@ -22,6 +25,7 @@ import { applyThumbnailIntroAfterStitch, applyVideoIntroAfterStitch } from "./th
 import { stitchIsFullVideo } from "./thumbnail_state.mjs";
 import { transitionsForStitch } from "./transition_actions.mjs";
 import { autoTaoMateCandidate } from "./taomate_auto.mjs";
+import { isolateSeedHuntGraph } from "./seed_hunt_graph.mjs";
 import { runMotionRecovery } from "./motion_recovery.mjs";
 import { looksForStitch } from "./look_actions.mjs";
 import { chooseBatchModeAction } from "./project_actions.mjs";
@@ -39,13 +43,13 @@ import {
   normalizeMiniMaxH3Pipeline,
 } from "./minimax_h3.mjs";
 import { refmodPreviewUrl } from "./refmod_card.mjs";
-import { attachRefmodLabels, motionLengthWarnings, referencePayload } from "./refmod_labels.mjs";
+import { resolveShotReferences, attachRefmodLabels, motionLengthWarnings, referencePayload } from "./refmod_labels.mjs";
 import { miniMaxDialogueOrderText } from "./minimax_prompt.mjs";
 import { applyTriggerPhrase, segmentUsesNoLipSyncPerformance } from "./prompt_text.mjs";
 import { normalizeVideoPromptOrigin, sortSegments } from "./segments.mjs";
 import { hasUsableMiniMaxDraft, isLikelyVideoPath, selectedSegmentVideoPath } from "./selection_preview.mjs";
 import {
-  activateSegmentVideoPath,
+  activateSegmentVideoPath, applyRestoredSegmentVideo, normalizeSegmentVideoHistory,
   audioChunkDuration,
   audioSourceStart,
   mediaPathKey,
@@ -104,7 +108,7 @@ export function createVideoRender({
   miniMaxH3Int8MoEProblems,
   miniMaxH3Ref2VaMoEProblems,
   miniMaxH3PromptVisionImages, miniMaxH3SceneImageIsPromptInspiration, miniMaxH3SettingsForSegment,
-  miniMaxOrderedImageReferenceItemsForSegment, miniMaxPrompt, miniMaxPromptReferenceMismatch,
+  miniMaxOrderedImageReferenceItemsForSegment, miniMaxPrompt, miniMaxPromptReferenceSignature, miniMaxPromptReferenceMismatch,
   miniMaxReferenceKeysForSegment, miniMaxRefmodItemsForSegment, miniMaxRenderReferenceImagePaths, miniMaxSceneVideoButtons,
   nextOverlaySlotNumber, persistIngredientsSheetImages, prepareFLFRenderedFrameNextScene,
   previousAutoChainSourceSegment, projectInput, promptRunnerActionName, pushHistory, render, renderList,
@@ -601,11 +605,18 @@ export function createVideoRender({
       progress?.set(`${label}: verifying predecessor Scene ${slotNumber - 1} latent file...`, percent);
       // Each take of the predecessor keeps its own latent, so the one of the take selected there is used.
       const predecessorVideoPath = String(selectedSegmentVideoPath(previousSegment) || "").trim();
+      const assembly = mediaPathKey(predecessorVideoPath).includes("/shot_takes/");
+      if (!predecessorVideoPath && previousSegment.video_timing_invalidated) {
+        throw Error("The predecessor timing changed. Render or reassemble it first.");
+      }
       const checkResp = await postJson("/vrgdg/music_builder/check_latent_predecessor", {
         project_folder: projectFolder,
         scene_number: slotNumber,
         predecessor_video_path: predecessorVideoPath,
       }, 10000);
+      if (assembly && checkResp?.take_status !== "shot_assembly") {
+        throw Error(checkResp?.reason || "The selected assembly has no verified final-shot latent. Reassemble it first.");
+      }
       if (!checkResp?.predecessor_exists) {
         throw new Error(`Latent Continuation Masked requires Scene ${slotNumber - 1} latent file, but none was found. Render Scene ${slotNumber - 1} first.`);
       }
@@ -642,6 +653,7 @@ export function createVideoRender({
       return {
         continuityMode,
         transitionEngine: "latent_continuation",
+        shotAssemblyPath: assembly ? predecessorVideoPath : undefined,
         overlapFrames: 0,
         framePath: "",
         framePaths: [],
@@ -747,6 +759,122 @@ export function createVideoRender({
     throw new Error(`${sceneDisplayName(segment, sceneIndex)} could not create a valid frame-to-frame continuity prompt after 10 attempts. Last error: ${String(lastError?.message || lastError || "unknown error")}`);
   }
 
+  let shotsRunning = false;
+
+  function shotContext(scene) {
+    const settings = miniMaxH3SettingsForSegment(scene);
+    const contract = JSON.stringify([settings, miniMaxPromptReferenceSignature(scene, "reference_to_video"),
+      scene.custom_audio_path || currentProjectAudioPath() || audioInput.value, audioSourceStart(scene),
+      speakingAudioEditsActive(state) ? state.audioClips : null, scene.audio_mask,
+      ...(normalizeMiniMaxH3Pipeline(state.miniMaxH3Settings?.pipeline) === "refmod"
+        ? ["refmod", referencePayload(miniMaxRefmodItemsForSegment(scene)), ...miniMaxRefmodItemsForSegment(scene).flatMap(item => (item.aliasParts || []).map(p => [p.id, p.alias, p.count]))] : [])]);
+    let hash = 2166136261;
+    for (let i = 0; i < contract.length; i++) hash = Math.imul(hash ^ contract.charCodeAt(i), 16777619);
+    return contract.length + ":" + (hash >>> 0);
+  }
+
+  function checkShotSettings(scene) {
+    const settings = miniMaxH3SettingsForSegment(scene);
+    if (settings.video_mode !== "reference_to_video" || settings.audio_mode !== "input_audio" ||
+        settings.experimental_profile ||
+        !["single", "two_pass"].includes(settings.render_pass)) {
+      throw Error("Shots require MiniMax H3 Reference to Video or RefMod, input audio and single or two pass.");
+    }
+    if (settings.continuity_mode !== "off") throw Error("Turn off scene-level continuation before rendering shots. Choose transitions inside the shot editor.");
+  }
+
+  function validateShotPrompt(segment, prompt) {
+    if (normalizeMiniMaxH3Pipeline(state.miniMaxH3Settings?.pipeline) === "refmod") {
+      const resolved = resolveShotReferences(prompt, miniMaxRefmodItemsForSegment(segment), segment.shotFilterReferences);
+      segment.shotReferenceItems = resolved.items;
+      segment.minimax_h3_prompt = segment.minimax_h3_pass2_prompt = prompt = resolved.prompt;
+    }
+    assertValidMiniMaxH3FinalPrompt(prompt, segment, "reference_to_video");
+  }
+
+  async function runSceneShots(scene, plan, action, index, cues, progress, huntSeed) {
+    if (shotsRunning || state.segments.some(s => s.video_status === "running")) throw Error("Wait for the current render to finish.");
+    const project = String(projectInput.value || state.projectFolder || "").trim();
+    if (!project) throw Error("Save the project before rendering shots.");
+    checkShotSettings(scene);
+    const sceneIndex = state.segments.indexOf(scene);
+    const maxFrames = shotLimit(state.storyDevelopment);
+    const { start: sceneStart, end: sceneEnd } = scene;
+    const checkScene = () => {
+      if (maxFrames !== shotLimit(state.storyDevelopment)) throw Error("Shot limit changed. Restart the shot run.");
+      if (state.segments[sceneIndex] !== scene || scene.shot_plan !== plan || sceneStart !== scene.start || sceneEnd !== scene.end ||
+          String(projectInput.value || state.projectFolder || "").trim() !== project) {
+        throw Error("The scene or project changed. Shot run stopped.");
+      }
+    };
+    const save = async () => {
+      checkScene();
+      if (await autoSaveSessionQuiet("shot plan updated", { force: true }) === false) throw Error("Could not save the shot plan. Save the project before continuing.");
+    };
+    checkScene();
+    shotsRunning = true;
+    state.batchCancelled = false;
+    try {
+      progress.setActions?.([{ label: "Stop", onClick: () => { state.batchCancelled = true; } }]);
+      const refmod = normalizeMiniMaxH3Pipeline(state.miniMaxH3Settings?.pipeline) === "refmod";
+      if (refmod && action !== "use" && action !== "assemble") await persistIngredientsSheetImages(project);
+      const context = shotContext(scene);
+      const check = () => {
+        checkScene();
+        if (state.batchCancelled) throw Error("Shot render stopped by user.");
+        if (context !== shotContext(scene)) throw Error("Shot settings changed. Review the plan before resuming.");
+      };
+      check();
+      if (action === "hunt") {
+        if (settings.render_pass !== "two_pass") throw Error("Shot Seed Hunt requires two-pass rendering.");
+        await postJson("/vrgdg/seed_hunt/preflight", {}, 30000);
+        check();
+      }
+      if (action === "use") {
+        const assembly = plan.assembly;
+        if (!assembly || assembly.paths.length !== plan.shots.length ||
+            shotStates(scene, plan, cues, context).some(({ take, ready }, i) => !ready || take.path !== assembly.paths[i])) throw Error("Assemble the selected takes first.");
+        pushHistory();
+        normalizeSegmentVideoHistory(scene);
+        scene.video_thumbnail_path = "";
+        applyRestoredSegmentVideo(scene, { video_path: assembly.path, thumbnail_path: currentTake(plan.shots[0]).thumbnail });
+        scene.video_source_path = assembly.path;
+        scene.video_output = null;
+        scene.minimax_h3_draft = null;
+        scene.minimax_h3_timing = null;
+        scene.minimax_h3_stage1_path = scene.minimax_h3_stage1_source_path = "";
+        scene.minimax_h3_stage2_path = scene.minimax_h3_stage2_source_path = "";
+        scene.scene_audio_render_dirty = false;
+        render();
+        if (activeSegment()?.id === scene.id) syncPreview(scene);
+        await save();
+        return;
+      }
+      const edited = await prepareEditedAudio(state, project, { generation: true });
+      const playback = edited ? await prepareEditedAudio(state, project) : null;
+      const audio = edited?.audio_path || scene.custom_audio_path || currentProjectAudioPath() || audioInput.value;
+      if (!audio) throw Error("Load the song or add scene audio before rendering.");
+      const start = !edited && scene.custom_audio_path ? audioSourceStart(scene) : Number(scene.start);
+      const mask = await audioMaskRenderOverride(scene, project, scene.end - scene.start, sceneDisplayName(scene, sceneIndex));
+      await runShotJob({ maxFrames,
+        scene, plan, action, index, context, cues, project, progress, check, save, huntSeed, post: postJson,
+        source: { generation: mask?.path || audio, playback: playback?.audio_path || audio, start,
+          duration: mask ? scene.end - scene.start : edited?.duration || audioSourceDurationForScene(scene) },
+        validate: validateShotPrompt,
+        renderOne: (segment, options) => {
+          if (mask) {
+            segment.audio_mask = null;
+            options.sourceStartSeconds = segment.start - scene.start;
+          }
+          return renderMiniMaxSceneVideoWithProgress(segment, sceneIndex, progress, options);
+        },
+      });
+    } finally {
+      shotsRunning = false;
+      state.batchCancelled = false;
+    }
+  }
+
   async function finishMiniMaxVideoRender(segment, sceneIndex, progress, built, options = {}) {
     const draft = options.renderPhase === "draft";
     const finalizing = options.renderPhase === "finalize";
@@ -754,8 +882,8 @@ export function createVideoRender({
     const progressSpan = Number(options.progressSpan ?? 100);
     const pct = value => Math.min(100, progressBase + progressSpan * value / 100);
     const batchLabel = options.batchLabel ? `${options.batchLabel}\n` : "";
-    const projectFolder = String(projectInput.value || state.projectFolder || "").trim();
-    const slotNumber = sceneSlotNumber(segment);
+    const projectFolder = options.shotFolder || String(projectInput.value || state.projectFolder || "").trim();
+    const slotNumber = options.shotNumber ?? sceneSlotNumber(segment);
     const timing = built.timing || {};
     const postTrim = built.post_render_trim || {};
     const finalDuration = Number(postTrim.duration);
@@ -775,7 +903,7 @@ export function createVideoRender({
     const waitVideosFn = options.waitVideos || waitForVideos;
     const experimentalLabel = String(options.experimentalLabel || "").trim();
     const experimentalPrefix = experimentalLabel ? `${experimentalLabel}\n` : "";
-    const queued = await queuePromptFn(built.prompt, {
+    const queued = await queuePromptFn(options.seedHunt ? isolateSeedHuntGraph(built.prompt) : built.prompt, {
       onStatus: (message) => progress?.set(`${experimentalPrefix}${message}`, pct(30)),
       shouldCancel: () => state.batchCancelled,
     });
@@ -807,7 +935,7 @@ export function createVideoRender({
     if (!alignedVideoPath) {
       throw new Error("MiniMax H3 finished, but no aligned video path was found in history.");
     }
-    if (options.syncLatents) {
+    if (options.syncLatents && !options.seedHunt) {
       progress?.set(`${batchLabel}Synchronizing the isolated scene latent for continuation...`, pct(78));
       await options.syncLatents({ projectFolder, sceneNumber: slotNumber, promptId });
     }
@@ -820,12 +948,47 @@ export function createVideoRender({
       start: Number(postTrim.start || 0),
       duration: finalDuration,
       frames: Number(postTrim.frames || 0),
-      label: "minimax_exact",
+      shot_latent_passes: options.shotFolder && !options.seedHunt ? (twoPass ? 2 : 1) : undefined,
+      label: options.seedHunt ? `seed_hunt_${options.seed}` : "minimax_exact",
       mark_as_audio_video: true,
       ...restoreAudio,
     }, 240000);
     const exactVideoPath = String(trimmed.video_path || "").trim();
     if (!exactVideoPath) throw new Error("MiniMax H3 exact trimming did not return a video path.");
+
+    if ((options.shotFolder || options.seedHunt) && built.output_folder && !options.skipScratchCleanup) {
+      await postJson("/vrgdg/workflow_runner/cleanup_minimax_h3_output", {
+        output_folder: built.output_folder, project_folder: projectFolder, scene_number: slotNumber,
+      }, 120000).catch(error => console.warn("MiniMax scratch cleanup failed", error));
+    }
+    if (options.shotFolder) {
+      return { path: exactVideoPath, thumbnail: trimmed.thumbnail_path || "", draftId: built.draft_id, latentFrames: timing.h3_frame_count };
+    }
+    if (options.seedHunt) {
+      if (options.freeCacheAfter) {
+        const cleanup = await (options.freeCache || freeH3MoECache)();
+        if (!cleanup?.prompt_id) throw new Error(`Draft saved at ${exactVideoPath}, but the expert cache cleanup did not return a prompt ID.`);
+        const historyUrl = options.experimentalProfile === "ref2va_moe" ? H3_REF2VA_MOE_ROUTES.history : H3_MOE_ROUTES.history;
+        const deadline = Date.now() + 5 * 60 * 1000;
+        let finished = false;
+        while (Date.now() < deadline) {
+          const response = await api.fetchApi(historyUrl(cleanup.prompt_id));
+          if (!response.ok) throw new Error(`Draft saved at ${exactVideoPath}, but cleanup history could not be read (HTTP ${response.status}).`);
+          const history = await response.json();
+          const record = history?.[cleanup.prompt_id];
+          if (record) {
+            if (record.status?.status_str !== "success") throw new Error(`Draft saved at ${exactVideoPath}, but expert cache cleanup failed.`);
+            finished = true;
+            break;
+          }
+          progress?.set("Waiting for the seed hunt expert cache cleanup…", pct(90));
+          await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+        if (!finished) throw new Error(`Draft saved at ${exactVideoPath}, but cache cleanup has not finished. Check the H3 queue before retrying.`);
+      }
+      return { seed: options.seed, draftId: built.draft_id, videoPath: exactVideoPath, experimentalProfile: options.experimentalProfile || "",
+        thumbnailPath: trimmed.thumbnail_path || "", timing, sceneTiming: [segment.start, segment.end] };
+    }
 
     progress?.set(`${batchLabel}Collecting exact MiniMax H3 scene video...`, pct(92));
     const collected = await postJson("/vrgdg/workflow_runner/collect_scene_video", {
@@ -953,7 +1116,7 @@ export function createVideoRender({
     // render is started immediately after editing a field. Flush the active
     // scene one last time before taking the settings snapshot used to build
     // the hidden workflow.
-    if (segment?.id === activeSegment()?.id) saveMiniMaxH3SettingsFromPanel();
+    if (!options.shotFolder && segment?.id === activeSegment()?.id) saveMiniMaxH3SettingsFromPanel();
     const loraInventory = await getJson("/vrgdg/workflow_runner/lora_list");
     assertMiniMaxLorasInstalled(miniMaxH3SettingsForSegment(segment), loraInventory.loras || []);
     const editedAudio = await prepareEditedAudio(state, projectInput.value || state.projectFolder, { generation: true });
@@ -962,8 +1125,8 @@ export function createVideoRender({
     const progressSpan = Number(options.progressSpan ?? 100);
     const batchLabel = options.batchLabel ? `${options.batchLabel}\n` : "";
     const pct = (value) => Math.min(100, progressBase + (progressSpan * value / 100));
-    const slotNumber = sceneSlotNumber(segment);
-    const projectFolder = String(projectInput.value || state.projectFolder || "").trim();
+    const slotNumber = options.shotNumber ?? sceneSlotNumber(segment);
+    const projectFolder = options.shotFolder || String(projectInput.value || state.projectFolder || "").trim();
     const timelineStart = Number(segment?.start);
     const timelineEnd = Number(segment?.end);
     const sceneDuration = timelineEnd - timelineStart;
@@ -1016,10 +1179,15 @@ export function createVideoRender({
       )
       : options.continuityInput;
 
+    if (options.seedHunt && miniMaxH3FrameContinuityPromptEnabled(segment)) {
+      throw new Error("Seed hunt cannot safely regenerate continuity prompts. Save a fixed scene prompt first.");
+    }
+    if (options.seedHunt && int8Moe) throw new Error("Seed hunt requires a two-pass profile; INT8 MoE is single-pass.");
     const generatedContinuityPrompt = miniMaxH3FrameContinuityPromptEnabled(segment)
       ? await createMiniMaxH3FrameContinuityPrompt(segment, sceneIndex, mode, continuityInput, progress, pct(6), `${batchLabel}MiniMax continuity`)
       : "";
     const promptBase = String(generatedContinuityPrompt || (options.prompt ?? (segment?.minimax_h3_prompt || segment?.i2v_prompt || ""))).trim();
+    if (refmodPipeline && !options.shotFolder) await persistIngredientsSheetImages(projectFolder);
     // A prompt written before the RefMod pipeline was switched on (or before its RefMods changed) may not name them yet.
     // Putting each RefMod's label next to its character is safe to repeat, so it is done again here.
     const sceneRefmodItems = () => (typeof miniMaxRefmodItemsForSegment === "function"
@@ -1062,14 +1230,14 @@ export function createVideoRender({
 
     if (["reference_to_video", "video_to_video"].includes(mode) && miniMaxReferenceKeysForSegment(segment).length) {
       progress?.set(`${batchLabel}Preparing MiniMax H3 Reference Builder images...`, pct(4));
-      await persistIngredientsSheetImages(projectFolder);
+      if (!options.shotFolder && !refmodPipeline) await persistIngredientsSheetImages(projectFolder);
     }
 
-    // The RefMod pipeline renders from saved RefMods, in scene order with their labels, and sends no reference images.
+    // Mixed images travel in the ordered RefMod list so their picture labels stay aligned.
     const refmodItems = refmodPipeline ? sceneRefmodItems() : [];
     for (const warning of motionLengthWarnings(refmodItems, timelineSegmentDuration(segment))) toast(warning, true);
     if (refmodPipeline && !refmodItems.length) {
-      throw new Error(`${sceneDisplayName(segment, sceneIndex)} needs at least one RefMod. Pick a RefMod on a Reference Builder card and map it to this scene.`);
+      throw new Error(`${sceneDisplayName(segment, sceneIndex)} needs a mapped RefPack, RefMod or image in Reference Builder.`);
     }
     let imagePaths = refmodPipeline ? [] : miniMaxRenderReferenceImagePaths(segment, mode, options.imagePaths);
     let i2vLastFramePath = "";
@@ -1146,7 +1314,7 @@ export function createVideoRender({
       || (segmentUsesNoLipSyncPerformance(segment) ? "[No visible vocal / no lip sync]" : "");
     // The RefMod pipeline shows the RefMods in this scene (preview, label, name and strength) in place of images.
     const progressRefmods = refmodItems.map((item) => ({
-      url: refmodPreviewUrl(item.mod_name),
+      ...(item.image_path ? { path: item.image_path } : { url: refmodPreviewUrl(item.mod_name) }),
       label: item.name,
       caption: `${item.label} ${item.name}${item.strength < 1 ? ` · ${Math.round(item.strength * 100)}%` : ""}`,
     }));
@@ -1168,10 +1336,10 @@ export function createVideoRender({
       ?? miniMaxSettings.cooldown_frames
     ) || 0));
 
-    state.activeId = segment.id;
+    if (!options.shotFolder) state.activeId = segment.id;
     segment.video_status = "running";
     renderList();
-    const activePanel = segment?.id === panelSegmentId;
+    const activePanel = !options.shotFolder && segment?.id === panelSegmentId;
     const requestedTwoPassSteps = (twoPass || threePass) && activePanel
       ? {
         pass1: Math.max(1, Math.min(1000, Math.trunc(Number((threePass ? advancedTwoPassControls : twoPassControls)[0].steps.value) || 20))),
@@ -1180,7 +1348,7 @@ export function createVideoRender({
       : null;
     progress?.set(`${batchLabel}Preparing exact MiniMax H3 scene timing and ${builtInAudio ? "native audio generation" : "input audio"}...`, pct(8));
 
-    const latentContextFrames = miniMaxSettings.latent_context_frames;
+    const latentContextFrames = continuityInput?.contextFrames ?? miniMaxSettings.latent_context_frames;
     // One output resolution for every pass type: single pass renders it, 2 Pass finishes at it, and
     // 2 Pass Advanced uses it as the Pass 2 size.
     const outputMegapixels = Number(options.megapixels ?? miniMaxSettings.megapixels);
@@ -1192,12 +1360,15 @@ export function createVideoRender({
         scene_number: slotNumber,
         audio_mode: miniMaxSettings.audio_mode,
         video_mode: mode,
+        shot_assembly_path: continuityInput?.shotAssemblyPath,
+        shot_predecessor_path: continuityInput?.shotPredecessorPath,
         continuity_mode: continuityInput?.continuityMode || miniMaxSettings.continuity_mode || "off",
         latent_context_frames: latentContextFrames,
         minimax_h3_latent_context_frames: latentContextFrames,
         audio_path: builtInAudio ? "" : (maskedAudio?.path || sourceAudioPath),
         prompt,
-        pass2_prompt: String(segment?.minimax_h3_pass2_prompt || ""),
+        pass2_prompt: refmodPipeline && options.shotFolder ? prompt : String(segment?.minimax_h3_pass2_prompt || ""),
+        ...(options.shotFolder ? { shot_max_frames: shotLimit(state.storyDevelopment) } : {}),
         timeline_start_seconds: timelineStart,
         timeline_end_seconds: timelineEnd,
         source_start_seconds: builtInAudio
@@ -1256,12 +1427,12 @@ export function createVideoRender({
         pass1_denoise: twoPass ? miniMaxSettings.two_pass_pass1_denoise : threePass ? miniMaxSettings.advanced_two_pass_pass1_denoise : miniMaxSettings.denoise,
         pass1_sampler_name: twoPass ? miniMaxSettings.two_pass_pass1_sampler : threePass ? miniMaxSettings.advanced_two_pass_pass1_sampler : miniMaxSettings.sampler_name,
         pass1_scheduler: twoPass ? miniMaxSettings.two_pass_pass1_scheduler : threePass ? miniMaxSettings.advanced_two_pass_pass1_scheduler : miniMaxSettings.scheduler,
-        pass1_seed: twoPass ? miniMaxSettings.two_pass_pass1_seed : threePass ? miniMaxSettings.advanced_two_pass_pass1_seed : miniMaxSettings.seed,
+        pass1_seed: options.seedHunt || (options.shotFolder && options.seed != null) ? options.seed : twoPass ? miniMaxSettings.two_pass_pass1_seed : threePass ? miniMaxSettings.advanced_two_pass_pass1_seed : miniMaxSettings.seed,
         pass2_steps: twoPass ? (requestedTwoPassSteps?.pass2 ?? miniMaxSettings.two_pass_pass2_steps) : threePass ? (requestedTwoPassSteps?.pass2 ?? miniMaxSettings.advanced_two_pass_pass2_steps) : 4,
         pass2_denoise: twoPass ? miniMaxSettings.two_pass_pass2_denoise : threePass ? miniMaxSettings.advanced_two_pass_pass2_denoise : 0.2,
         pass2_sampler_name: twoPass ? miniMaxSettings.two_pass_pass2_sampler : threePass ? miniMaxSettings.advanced_two_pass_pass2_sampler : miniMaxSettings.sampler_name,
         pass2_scheduler: twoPass ? miniMaxSettings.two_pass_pass2_scheduler : threePass ? miniMaxSettings.advanced_two_pass_pass2_scheduler : miniMaxSettings.scheduler,
-        pass2_seed: twoPass ? miniMaxSettings.two_pass_pass2_seed : threePass ? miniMaxSettings.advanced_two_pass_pass2_seed : miniMaxSettings.seed,
+        pass2_seed: options.shotFolder && options.seed != null ? options.seed : twoPass ? miniMaxSettings.two_pass_pass2_seed : threePass ? miniMaxSettings.advanced_two_pass_pass2_seed : miniMaxSettings.seed,
         three_pass_pass1_megapixels: miniMaxSettings.three_pass_pass1_megapixels,
         three_pass_pass1_steps: miniMaxSettings.three_pass_pass1_steps,
         three_pass_pass1_denoise: miniMaxSettings.three_pass_pass1_denoise,
@@ -1444,7 +1615,7 @@ export function createVideoRender({
         pct(30),
       );
       return await finishMiniMaxVideoRender(segment, sceneIndex, progress, built, {
-        ...options, exactTwoPassStepsLine, exactAdvancedResolutionLine, exactTwoPassLorasLine,
+        ...options, experimentalProfile: ref2vaMoe ? "ref2va_moe" : "", exactTwoPassStepsLine, exactAdvancedResolutionLine, exactTwoPassLorasLine,
         restoreAudio: maskedAudio ? { restore_audio_path: sourceAudioPath, restore_audio_start_seconds: Number.isFinite(sourceStartSeconds) ? Math.max(0, sourceStartSeconds) : timelineStart } : {},
         ...(isolatedMoe ? {
           queuePrompt: (prompt, queueOptions) => queueH3MoEPrompt(prompt, {
@@ -2077,7 +2248,7 @@ export function createVideoRender({
   }
 
   return {
-    createMiniMaxSceneVideo, createSceneVideo, miniMaxH3FrameContinuityPromptEnabled, openStitchPreviewModal, stitchPreviewFromSegments,
+    checkShotSettings, validateShotPrompt, runSceneShots, shotContext, createMiniMaxSceneVideo, createSceneVideo, miniMaxH3FrameContinuityPromptEnabled, openStitchPreviewModal, stitchPreviewFromSegments,
     renderImageSlideshowPreview, renderMiniMaxSceneVideoWithProgress, renderSceneVideoWithProgress,
     runGemmaThenCreateSceneVideo, stitchRenderedScenes,
   };

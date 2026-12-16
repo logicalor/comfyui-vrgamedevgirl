@@ -619,6 +619,12 @@ def _generate_builder_i2v_prompt(payload):
         prompt = f"{i2v_instructions}\n\nText-to-image prompt:\n{t2i_prompt}\n\n"
     prompt += f"User motion/camera notes:\n{user_notes or 'Create fast cinematic performance motion that fits the scene.'}"
     prompt += "\n\n" + emotion_expression_instruction(payload)
+    if is_minimax_h3_prompt:
+        vocal_framing = _effective_builder_instruction(payload, "project_vocal_framing", "")
+        if vocal_framing:
+            prompt += ("\n\nPROJECT VOCAL FRAMING GUIDANCE:\n" + vocal_framing
+                       + "\nThis project guidance takes precedence over conflicting shot types and camera-flow defaults; "
+                       "retain the scene action and other compatible directions.")
 
     n_ctx = int(payload.get("n_ctx") or 8000)
     n_gpu_layers = int(payload.get("n_gpu_layers") or 99)
@@ -1111,18 +1117,19 @@ def _normalize_flf_vision_observation(text):
     return normalized, missing
 
 
-def _builder_t2v_cue_map_notes(user_notes, lyric_cue_map, *, omit_lyrics=False):
+def _builder_t2v_cue_map_notes(user_notes, lyric_cue_map, *, omit_lyrics=False, performance_mode="singing"):
     """Append the authoritative singer cue text; extra provenance fields are ignored."""
     if not isinstance(lyric_cue_map, list) or not lyric_cue_map:
         return user_notes
     # Keep the assignment in the actual LLM text context as well as in the request metadata. This makes
     # the singer/shot handoff auditable and prevents generic scene context from replacing explicit rows.
+    role = "speaker" if performance_mode == "speaking" else "singer"
     cue_lines = []
     for index, cue in enumerate(lyric_cue_map, start=1):
         if not isinstance(cue, dict):
             continue
         cue_type = "instrumental" if str(cue.get("type") or "").strip().lower() == "instrumental" else "vocal"
-        singer = str(cue.get("singer_name") or cue.get("speaker_name") or "the assigned singer").strip()
+        singer = str(cue.get("singer_name") or cue.get("speaker_name") or f"the assigned {role}").strip()
         text = str(cue.get("text") or "").strip()
         start = cue.get("start")
         end = cue.get("end")
@@ -1134,10 +1141,10 @@ def _builder_t2v_cue_map_notes(user_notes, lyric_cue_map, *, omit_lyrics=False):
         elif omit_lyrics:
             cue_lines.append(f"Cue {index}{timing}: {singer} sings with passion in sync with <Audio 1> only during this vocal interval; omit lyric words.")
         else:
-            cue_lines.append(f"Cue {index}{timing}: {singer} is the only singer for the exact words: {text!r}.")
+            cue_lines.append(f"Cue {index}{timing}: {singer} is the only {role} for the exact words: {text!r}.")
     if not cue_lines:
         return user_notes
-    return "\n\n".join(filter(None, [user_notes, "AUTHORITATIVE SINGER CUE MAP — follow exactly:\n" + "\n".join(cue_lines)]))
+    return "\n\n".join(filter(None, [user_notes, f"AUTHORITATIVE {role.upper()} CUE MAP — follow exactly:\n" + "\n".join(cue_lines)]))
 
 
 def _generate_builder_t2v_prompt(payload):
@@ -1153,7 +1160,8 @@ def _generate_builder_t2v_prompt(payload):
     omit_lyrics = lyric_free_enabled(payload.get("omit_lyrics_from_video_prompts", False),
                                     str(payload.get("performance_mode") or "singing"),
                                     str(payload.get("audio_mode") or "input_audio"))
-    user_notes = _builder_t2v_cue_map_notes(user_notes, payload.get("lyric_cue_map"), omit_lyrics=omit_lyrics)
+    user_notes = _builder_t2v_cue_map_notes(user_notes, payload.get("lyric_cue_map"), omit_lyrics=omit_lyrics,
+                                            performance_mode=payload.get("performance_mode"))
     subject_context = str(payload.get("subject_context", "") or "").strip()
     location_context = str(payload.get("location_context", "") or "").strip()
     no_character_present = bool(payload.get("no_character_present") or payload.get("no_subject") or payload.get("no_visible_subject"))

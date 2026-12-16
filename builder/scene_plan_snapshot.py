@@ -836,6 +836,24 @@ def validate_approved_word_snapshot(snapshot: Dict[str, Any], duration_us: Optio
 # Planner source snapshot
 # ----------------------------------------------------------------------------------------------------------------------
 
+def _approval_duration_seconds(approval: Dict[str, Any]) -> Optional[float]:
+    """The mix duration recorded at approval time, or ``None`` when the approval predates it.
+
+    Carried into the snapshot so a reader can prove the timing belongs to *other* audio (a duration mismatch)
+    without ever treating a duration match as proof of the bytes.
+    """
+    value = approval.get("main_audio_duration_seconds") if isinstance(approval, dict) else None
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or number <= 0:
+        return None
+    return round(number, 4)
+
+
 def build_source_snapshot(
     approval: Dict[str, Any],
     word_snapshot: Dict[str, Any],
@@ -883,6 +901,13 @@ def build_source_snapshot(
             "line_sources": _ordered_line_sources(approval.get("line_sources")),
             "stem_sources": stem_sources,
             "word_snapshot_sha256": str(approval.get("word_snapshot_sha256") or ""),
+            # Provenance recorded at approval time ("" / None on approvals written before it existed). Carried
+            # here so a consumer can tell whether this approval still describes the current mix; the audio
+            # block below is hashed at load time and can never prove that. Neither field is in
+            # ``source_snapshot_hash``: that hash is cue/audio content identity, and including provenance
+            # would change the identity of an otherwise unchanged plan.
+            "main_audio_sha256": str(approval.get("main_audio_sha256") or ""),
+            "main_audio_duration_seconds": _approval_duration_seconds(approval),
         },
         "audio": {
             "content_sha256": str(audio.get("content_sha256") or ""),

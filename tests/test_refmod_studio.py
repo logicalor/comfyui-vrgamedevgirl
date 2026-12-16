@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,6 +44,16 @@ class RefModStudioRequestTests(unittest.TestCase):
         payload = {"type": "identity", "name": "hero", "paths": list(self.images)}
         payload.update(overrides)
         return payload
+
+    def test_nested_vae_path_and_ambiguity(self):
+        name = studio.VIDEO_VAE_NAME
+        with mock.patch("folder_paths.get_filename_list", return_value=["H3/" + name]) as listing:
+            self.assertEqual(studio.resolve_vae_name(name), "H3/" + name)
+            listing.return_value.append("other/" + name)
+            with self.assertRaisesRegex(ValueError, "Multiple copies"):
+                studio.resolve_vae_name(name)
+            listing.return_value.append(name)
+            self.assertEqual(studio.resolve_vae_name(name), name)
 
     def test_valid_request_maps_mode_and_defaults(self):
         result = studio.validate_request(self.request())

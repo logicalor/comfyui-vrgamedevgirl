@@ -225,6 +225,20 @@ export function openWizard(api) {
     catch (error) { report(String(error.message || error), true); return false; }
     finally { busy = false; dialog.setAttribute("aria-busy", "false"); controls.forEach((control, index) => { control.disabled = disabled[index]; }); }
   }
+  function developmentButton() {
+    return button("Story Development", () => run(async () => {
+      await persist();
+      api.openStoryDevelopment(() => {
+        const current = api.snapshot();
+        draft.direction = current.direction || "";
+        draft.performance = current.performance;
+        draft.subjects = current.subjects || [];
+        draft.locations = current.locations || [];
+        draft.singer = draft.subjects[0] || null;
+        render();
+      });
+    }), true);
+  }
   async function persist() {
     syncDraft();
     const issues = wizardIssues(draft, api.snapshot());
@@ -352,6 +366,7 @@ export function openWizard(api) {
       main.append(node("p", "wb-muted", "Set the models and render defaults for your project. Scenes with custom settings keep their overrides."));
       mount(main, "video");
     } else if (page === 3) {
+      if (api.openStoryDevelopment) main.append(developmentButton());
       main.append(field("Performance", select(draft.performance, api.snapshot().performances, value => configure({ performance: value }))));
       main.append(field("Audio source", select(draft.audioMode, api.snapshot().audioModes, value => configure({ audioMode: value }))));
       main.append(node("p", "wb-muted", api.snapshot().audioHelp));
@@ -485,6 +500,7 @@ export function openWizard(api) {
       }
       if (sceneStep === 4) {
         main.append(node("p", "wb-muted", "Set Overall Story Idea (optional), then develop the story arc and scene beats from your aligned lyrics, mappings and saved scene notes. After generating beats, return to Storyboard Scenes to generate or refresh prompts."));
+        if (api.openStoryDevelopment) main.append(developmentButton());
         openStoryboard("story", "Story Layer");
       }
       if (sceneStep === 5) {

@@ -14,7 +14,7 @@ from .media import _scene_image_path
 _BRANCH_KEEP_KEYS = ("lyrics", "notes", "prompts", "mappings", "images", "videos", "overlays")
 
 
-_BRANCH_VIDEO_DIRS = {"rendered_scene_videos", "rendered_scene_videos_backup", "scene_video_thumbnails"}
+_BRANCH_VIDEO_DIRS = {"shot_takes", "rendered_scene_videos", "rendered_scene_videos_backup", "scene_video_thumbnails"}
 
 
 _BRANCH_IMAGE_DIRS = {"zimage_approved", "scene_image_previews"}
@@ -233,6 +233,7 @@ def _strip_segment_keep_fields(segment, keep):
             if key in segment:
                 segment[key] = ""
     if not keep.get("prompts"):
+        segment.pop("shot_plan", None)
         for key in _BRANCH_SEGMENT_PROMPT_KEYS:
             if key in segment:
                 segment[key] = ""
@@ -246,6 +247,12 @@ def _strip_segment_keep_fields(segment, keep):
                 segment[key] = _empty_keep_value(key, segment.get(key))
         segment["preview_mode"] = "image"
     if not keep.get("videos"):
+        plan = segment.get("shot_plan")
+        if isinstance(plan, dict):
+            plan.pop("assembly", None)
+            for shot in plan.get("shots") or []:
+                if isinstance(shot, dict):
+                    shot.update(takes=[], selected=-1)
         for key in _BRANCH_SEGMENT_VIDEO_KEYS:
             if key in segment:
                 segment[key] = _empty_keep_value(key, segment.get(key))

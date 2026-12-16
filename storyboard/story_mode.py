@@ -63,6 +63,9 @@ STORY_VIDEO_STYLES = ("music_video", "spoken", "story_only")
 STORY_CONTINUATION_MODES = ("off", "location", "llm")
 CONTINUATION_SOURCES = ("auto", "llm", "manual")
 MOOD_SOURCES = ("", "story", "affect", "manual")
+#: "" is a legacy/story performance (replaceable). "manual" is the user's own choice in the Scenes tab and is
+#: kept across a replan; measured vocal-mode evidence never rewrites it.
+PERFORMANCE_SOURCES = ("", "story", "manual")
 _AFFECT_ANALYSIS_ID = re.compile(r"^(?:main|vocal)_[0-9a-f]{64}$")
 STORY_STAMP_SECTIONS = ("acts", "plan", "places", "beats", "prompts")
 DEFAULT_SPOT_MIN_SCENES = 3
@@ -236,6 +239,34 @@ def normalize_mood_source(value):
     return text if text in MOOD_SOURCES else ""
 
 
+def normalize_performance_source(value):
+    """``""``, ``story`` or ``manual``. A legacy missing/unknown value is ``""`` (treated as story)."""
+    text = _line(value, 20).lower()
+    if text == "affect":
+        # Vocal mode never becomes the source of a performance: it is evidence, not an accepted choice.
+        return ""
+    return text if text in PERFORMANCE_SOURCES else ""
+
+
+def preserved_performance_fields(entry, llm_performance):
+    """The performance and its source for one replanned scene.
+
+    A performance the user set in the Scenes tab is kept exactly, so neither an LLM reply nor measured
+    vocal-mode evidence can overwrite it. Any other scene takes the LLM's performance (already passed through
+    the video-style rules) and is marked ``story``.
+    """
+    value = entry if isinstance(entry, dict) else {}
+    if normalize_performance_source(value.get("performance_mode_source")) == "manual":
+        return {
+            "performance_mode": normalize_plan_performance(value.get("performance_mode")),
+            "performance_mode_source": "manual",
+        }
+    return {
+        "performance_mode": normalize_plan_performance(llm_performance or ""),
+        "performance_mode_source": "story",
+    }
+
+
 def normalize_affect_analysis_id(value):
     """A ``main_``/``vocal_`` analysis id, or ``""`` when missing or malformed."""
     text = _line(value, 80)
@@ -340,6 +371,8 @@ def normalize_story_scene_plan(value):
             "affect_suggestion": affect_suggestion,
             "affect_analysis_id": affect_analysis_id,
             "performance_mode": normalize_plan_performance(item.get("performance_mode")),
+            # Who chose the performance: "" (legacy/story) or "manual" when the user set it in the Scenes tab.
+            "performance_mode_source": normalize_performance_source(item.get("performance_mode_source")),
             "note_sources": _id_list(item.get("note_sources"), 12),
             "continues_previous": item.get("continues_previous") is True,
             "continuation_source": _continuation_source(item.get("continuation_source")),

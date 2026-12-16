@@ -5,6 +5,7 @@
 //   draft:    a form to start from (formFromCards)
 //   onSaved:  called with the saved pack
 
+import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
 import { confirmDestructiveAction } from "./confirm_dialog.mjs";
 import { BUILDER_FONT_STACK } from "./constants.mjs";
@@ -15,7 +16,7 @@ import { QUALITY_PRESETS } from "./refmod_trim.mjs";
 import { openRefmodPicker, previewTile, REFPACK_PICKER_ID, refmodPreviewUrl, refpackPreviewUrl } from "./refpack_studio_picker.mjs";
 import {
   acceptFor, addBExplainsParts, addNote, changeType, estimatePack, fitDescription, formFromPack, formProblems, mainRoleOf,
-  mediaFor, mediaOfFile, needsEncoding, newForm, newPart, offeredParts, orderedSources, PACK_TYPES, PART_DESCRIBE_AS,
+  PART_ROLES, mediaFor, mediaOfFile, needsEncoding, newForm, newPart, offeredParts, orderedSources, PACK_TYPES, PART_DESCRIBE_AS,
   PART_DESCRIPTION_LIMIT, promptingFor, requestFromForm, roleInfo, SCENE_TOKEN_WARNING, slotsFor, sourceLabel, typeInfo,
   uploadedPictures,
 } from "./refpack_studio_data.mjs";
@@ -172,7 +173,7 @@ export function openRefPackStudio({ editPack = null, draft = null, onSaved, runn
     backdrop.remove();
   };
   const onKey = (event) => {
-    if (event.key !== "Escape" || busy || document.getElementById(REFPACK_PICKER_ID)) return;
+    if (event.key !== "Escape" || busy || document.querySelector?.('dialog[aria-label="RefPack Viewer"]') || document.getElementById(REFPACK_PICKER_ID)) return;
     event.preventDefault();
     event.stopPropagation();
     close();
@@ -186,7 +187,16 @@ export function openRefPackStudio({ editPack = null, draft = null, onSaved, runn
   );
   const closeButton = makeButton("Close");
   closeButton.onclick = close;
-  header.append(titleWrap, closeButton);
+  const viewer = makeButton("Open RefPack Viewer");
+  viewer.onclick = async () => {
+    try {
+      await app.extensionManager.command.execute("BExplains.RefPacks.OpenViewer");
+      const dialog = document.querySelector('dialog[aria-label="RefPack Viewer"]');
+      if (!dialog) throw Error("RefPack Viewer is unavailable. Check that BExplains RefPacks 1.4.1 is loaded.");
+      dialog.addEventListener("close", loadImports, { once: true });
+    } catch (error) { toast(error.message, true); }
+  };
+  header.append(titleWrap, viewer, closeButton);
 
   // ---- Left: what the pack is, and how it will be prompted ----
   const columns = div("display:grid;grid-template-columns:400px minmax(0,1fr);gap:14px;flex:1 1 auto;min-height:0;");
@@ -489,7 +499,6 @@ export function openRefPackStudio({ editPack = null, draft = null, onSaved, runn
     const info = roleInfo(part.role);
     const card = div(`border:1px solid #3f3f46;border-left:4px solid ${info.color};border-radius:8px;background:#111827;padding:12px;display:flex;flex-direction:column;gap:10px;`);
     const top = div("display:flex;align-items:center;gap:10px;flex-wrap:wrap;");
-    const badge = div(`font-size:11px;font-weight:900;color:#0b1220;background:${info.color};border-radius:999px;padding:3px 10px;white-space:nowrap;`, info.label);
     const label = makeInput(part.label);
     label.placeholder = "Name shown in lists and prompts";
     label.setAttribute("aria-label", "Part name");
@@ -511,7 +520,26 @@ export function openRefPackStudio({ editPack = null, draft = null, onSaved, runn
       form.parts.splice(position, 1);
       render();
     };
-    top.append(badge, label, part.tokenText, on.wrapper, remove);
+    const role = makeSelect(PART_ROLES.filter(option => !part.sourceKind || option.media.includes(part.sourceKind)), part.role);
+    role.setAttribute("aria-label", "Part role");
+    role.style.width = "auto";
+    role.onchange = () => {
+      part.role = role.value;
+      if (!editPack && form.parts.length === 1 && mainRoleOf(form.type) !== part.role) {
+        typeSelect.value = form.type = PACK_TYPES.find(type => type.role === part.role).value;
+        refreshType();
+      }
+      render();
+    };
+    const alias = makeInput(part.alias || "");
+    alias.placeholder = "Optional alias, e.g. Misprint";
+    alias.setAttribute("aria-label", "Part alias");
+    alias.style.cssText += "flex:1 1 180px;min-width:150px;";
+    alias.title = "Use <Alias> in scene and shot prompts. Enter the name without angle brackets.";
+    alias.oninput = () => { part.alias = alias.value; refreshStatus(); };
+    keepField(part, "alias", alias);
+    top.style.flexWrap = "wrap";
+    top.append(role, label, alias, on.wrapper, part.tokenText, remove);
     const describeAs = PART_DESCRIBE_AS[part.role];
     const placeholder = `What this ${info.label.toLowerCase()} looks or sounds like (helps the prompt writer)`;
     const description = describeAs
@@ -604,6 +632,7 @@ export function openRefPackStudio({ editPack = null, draft = null, onSaved, runn
         const file = imports.find((item) => item.file === picker.value);
         if (file) addBExplainsParts(form, file);
         nameInput.value = form.name;
+        typeSelect.value = form.type;
         refreshType();
         render();
       };
@@ -774,11 +803,12 @@ export function openRefPackStudio({ editPack = null, draft = null, onSaved, runn
     library = entries || [];
     if (backdrop.isConnected !== false) render();
   });
-  api.fetchApi("/vrgdg/refpack/bexplains")
+  const loadImports = () => api.fetchApi("/vrgdg/refpack/bexplains")
     .then((response) => response.json())
     .then((result) => {
       imports = result?.ok ? result.files || [] : [];
-      if (imports.length && backdrop.isConnected !== false) render();
+      if (backdrop.isConnected !== false) render();
     })
     .catch(() => {});
+  loadImports();
 }

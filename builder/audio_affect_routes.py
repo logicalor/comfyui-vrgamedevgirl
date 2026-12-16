@@ -453,7 +453,8 @@ def state_operation(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 def preferences_operation(payload: Dict[str, Any]) -> Dict[str, Any]:
     project = _project(payload)
-    allowed = {"project_folder", "provider_id", "include_vocal", "use_affect_in_story_build"}
+    allowed = {"project_folder", "provider_id", "include_vocal", "use_affect_in_story_build",
+               "use_vocal_mode_in_story_build"}
     unknown = sorted(set(payload) - allowed)
     if unknown:
         raise aa.AudioAffectError("INVALID_PREFERENCES", f"Unknown preference key(s): {', '.join(unknown)}.")
@@ -470,6 +471,8 @@ def preferences_operation(payload: Dict[str, Any]) -> Dict[str, Any]:
         updates["include_vocal"] = payload.get("include_vocal")
     if "use_affect_in_story_build" in payload:
         updates["use_affect_in_story_build"] = payload.get("use_affect_in_story_build")
+    if "use_vocal_mode_in_story_build" in payload:
+        updates["use_vocal_mode_in_story_build"] = payload.get("use_vocal_mode_in_story_build")
     preferences = aa.save_preferences(project, updates)
     return {"preferences": preferences, "providers": _provider_catalog()}
 

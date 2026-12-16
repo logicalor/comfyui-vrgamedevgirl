@@ -182,7 +182,12 @@ def build_planner_prompt(
         "HARD RULES:",
         "- Select only cut_id values from the LEGAL CUT CATALOG below. Never select cut_start or cut_end.",
         "- Return only an ordered cut_ids array. Do not return scenes, labels, intent, rationale, narrative purpose or substitute prose; Story Builder owns creative direction.",
-        "- Use the fewest cuts that satisfy the hard maximum; every resulting scene must stay within it.",
+        ("- Keep every SRT cue whole. Choose scene changes for dramatic beats, changes of place, action "
+         "and musical phrasing. Group related cues together. Each scene can contain many independently "
+         "rendered shots. Ignore previous scene numbers and generation limits." if catalog.get("narrative_scenes") else
+         "- Keep every SRT cue whole. Choose cuts for the supplied narrative arc and pacing, independent of "
+         "previous scene numbers. Every scene must satisfy the hard maximum." if catalog.get("whole_cues") else
+         "- Use the fewest cuts that satisfy the hard maximum; every resulting scene must stay within it."),
         "- Do not rewrite lyrics.",
         "- Do not output any timestamps, times, seconds or duration fields. The deterministic compiler owns every time.",
         "- Never reorder, duplicate, omit or paraphrase lyric content. Never request a cut through a recorded word.",
@@ -197,6 +202,8 @@ def build_planner_prompt(
         f"words={_short(approval.get('word_snapshot_sha256'))} "
         f"audio={_short(audio.get('content_sha256'))}",
         (
+            "DURATION SETTINGS: Narrative pacing only. Any suggested duration is a soft preference."
+            if catalog.get("narrative_scenes") else
             "DURATION SETTINGS: "
             f"min={_seconds(settings.get('min_us', 0))}s preferred; "
             f"target={_seconds(settings.get('target_us', 0))}s; "

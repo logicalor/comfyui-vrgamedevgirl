@@ -145,12 +145,21 @@ def normalize_spec(payload: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError(f"A RefPack can hold at most {MAX_PARTS} parts.")
     parts: List[Dict[str, Any]] = []
     taken: List[str] = []
+    aliases = set()
     for position, raw in enumerate(raw_parts, start=1):
         if not isinstance(raw, dict):
             raise ValueError(f"Part {position} is not an object.")
         role = _text(raw.get("role")).lower()
         if role not in ROLE_KINDS:
             raise ValueError(f"Part {position}: role must be one of: {', '.join(ROLES)}.")
+        alias = _text(raw.get("alias"))
+        if alias:
+            if (re.search(r"[<>\r\n]", alias) or alias.casefold() in {"d", "/d", "scenetrans", "cutoff"}
+                    or re.fullmatch(r"(Subject|Character|Item|Picture|Video|Audio|Motion|Outfit|Location|Style)\s+(\d+|N)", alias, re.I)):
+                raise ValueError(f"Invalid or reserved reference alias: {alias}")
+            if alias.casefold() in aliases:
+                raise ValueError(f"Duplicate reference alias: {alias}")
+            aliases.add(alias.casefold())
         label = _text(raw.get("label"))[:80] or ROLE_FEATURES[role].capitalize()
         wanted = _text(raw.get("id"))
         identifier = part_id(wanted or label, taken)
@@ -159,6 +168,7 @@ def normalize_spec(payload: Dict[str, Any]) -> Dict[str, Any]:
         if not isinstance(sources, list) or not sources:
             raise ValueError(f"Part '{label}' needs at least one source.")
         parts.append({
+            **({"alias": alias} if alias else {}),
             "id": identifier, "role": role, "label": label, "description": _text(raw.get("description"))[:1000],
             "default": raw.get("default") is not False,
             "sources": [_normalize_source(source, role, label) for source in sources],
@@ -305,6 +315,7 @@ def pack_entry(name: str, header: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             return None
         kind = kinds.pop()
         parts.append({
+            **({"alias": _text(raw.get("alias"))} if _text(raw.get("alias")) else {}),
             "id": _text(raw.get("id")) or part_id(role, [p["id"] for p in parts]), "role": role,
             "label": _text(raw.get("label")) or ROLE_FEATURES[role].capitalize(),
             "description": _text(raw.get("description")), "default": raw.get("default") is not False,

@@ -73,7 +73,7 @@ export function buildMiniMaxPanel({
     const button = makeButton(`${item.label} pipeline`);
     button.dataset.minimaxH3Pipeline = item.value;
     button.title = item.value === "refmod"
-      ? "Render every scene from saved RefMods (made in RefMods Studio). Reference Builder cards pick a RefMod instead of an image."
+      ? "Combine RefPacks, RefMods and reference images in scenes and individual shots."
       : "Render every scene from reference images, as before.";
     miniMaxPipelineChooser.append(button);
     return button;
@@ -113,7 +113,7 @@ export function buildMiniMaxPanel({
   miniMaxDmadStatus.setAttribute("role", "status");
   miniMaxDmadStatus.style.cssText = "display:none;font-size:11px;line-height:1.45;color:#facc15;";
   const miniMaxRefmodNote = document.createElement("div");
-  miniMaxRefmodNote.textContent = "RefMod pipeline: one mode, RefMod to Video, with Single or 2 Pass. Every scene uses the saved RefMods picked on its Reference Builder cards, and the prompt names them as <Video n> and <Picture n>.";
+  miniMaxRefmodNote.textContent = "RefMod pipeline: one mode, RefMod to Video, with Single or 2 Pass. Map RefPacks, RefMods and images in Reference Builder. Individual shots inherit the scene’s references.";
   miniMaxRefmodNote.style.cssText = "display:none;font-size:11px;color:#a5f3fc;line-height:1.45;border:1px solid #155e75;border-radius:6px;background:#06202e;padding:7px 9px;";
   // Opt-in experimental INT8 MoE profile. Off by default. Turning it on writes the
   // only verified settings (see setMiniMaxH3Int8MoE) and never changes the project
@@ -780,6 +780,8 @@ export function buildMiniMaxPanel({
   miniMaxPass2PromptField.style.display = "none";
   const miniMaxPromptActions = document.createElement("div");
   miniMaxPromptActions.style.cssText = "display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:8px;";
+  const miniMaxCloseUpButton = makeButton("Lip-sync close-up");
+  miniMaxCloseUpButton.title = "Preview a single-shot MiniMax H3 prompt from one performer’s timed vocal cues. Uses the original audio and skips LLM generation.";
   const miniMaxCreatePromptButton = makeButton("Create MiniMax H3 Prompt", "primary");
   const miniMaxEnhancePromptButton = applyCompactButtonLabel(makeButton("Enhance Prompt", "primary"), ENHANCE_PROMPT_LABEL, {
     noMap: true,
@@ -791,7 +793,7 @@ export function buildMiniMaxPanel({
   miniMaxPromptButtonPair.style.cssText = "display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;";
   miniMaxPromptButtonPair.append(miniMaxCreatePromptButton, miniMaxEnhancePromptButton);
   const miniMaxEditInstructionsButton = makeButton("Edit Text to Video Instructions");
-  miniMaxPromptActions.append(miniMaxPromptButtonPair, miniMaxEditInstructionsButton);
+  miniMaxPromptActions.append(miniMaxPromptButtonPair, miniMaxEditInstructionsButton, miniMaxCloseUpButton);
   const miniMaxPromptRunnerNote = document.createElement("div");
   miniMaxPromptRunnerNote.style.cssText = "font-size:11px;color:#a1a1aa;line-height:1.4;";
   const miniMaxSpeakerAssignmentPanel = makeSettingsPanel([]);
@@ -889,7 +891,7 @@ export function buildMiniMaxPanel({
     miniMaxAudioNote, miniMaxAudioVaePicker, miniMaxAutoTimeAllScenesButton, miniMaxAutoTimeBeforePrompt,
     miniMaxRefreshApprovedTimingsButton,
     miniMaxClipPicker, miniMaxContinuityMode, miniMaxContinuityNote, miniMaxContinuitySection, miniMaxContinuityPromptFromLastFrame,
-    miniMaxCooldownFrames, miniMaxCreatePromptButton, miniMaxDenoise, miniMaxDiffusionModelPicker, miniMaxEnhancePromptButton,
+    miniMaxCooldownFrames, miniMaxCloseUpButton, miniMaxCreatePromptButton, miniMaxDenoise, miniMaxDiffusionModelPicker, miniMaxEnhancePromptButton,
     miniMaxEasyCacheBypass, miniMaxEasyCacheEndPercent, miniMaxEasyCacheReuseThreshold,
     miniMaxEasyCacheSettings, miniMaxEasyCacheStartPercent, miniMaxEasyCacheVerbose,
     miniMaxEditContinuityPromptInstructionsButton, miniMaxEditInstructionsButton, miniMaxEnginePanel,

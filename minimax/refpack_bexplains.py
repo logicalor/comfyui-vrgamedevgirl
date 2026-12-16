@@ -54,7 +54,18 @@ def _groups(path: str) -> List[Dict[str, Any]]:
         pack = metadata_from_header(header, PACK_META_KEY)
         if pack is None:
             raise ValueError(f"'{os.path.basename(path)}' is not a BExplains RefPack.")
-        groups = [{"role": "", "name": pack.get("name"), "entries": pack.get("entries")}]
+        # BExplains 1.4.1 stores defaults in the manifest, with two legacy fallbacks.
+        custom = pack.get("custom_metadata")
+        if not isinstance(custom, dict):
+            custom = {}
+        meta = header.get("__metadata__") or {}
+
+        def default(key):
+            field = "refpacks.default_" + key
+            return str(custom.get(field, meta.get(field, pack.get("default_" + key))) or "").strip()
+
+        groups = [{"role": default("role"), "alias": default("alias"),
+                   "name": pack.get("name"), "entries": pack.get("entries")}]
     result = []
     for group in groups:
         entries = []
@@ -74,7 +85,10 @@ def _groups(path: str) -> List[Dict[str, Any]]:
             if not entries:
                 continue
             role = PART_ROLES.get(str(group.get("role") or ""), _KIND_ROLES[entries[0]["kind"]])
-            result.append({"name": str(group.get("name") or "Part"), "role": role, "entries": entries})
+            if entries[0]["kind"] == "audio":
+                role = "voice"
+            result.append({"name": str(group.get("name") or "Part"), "role": role, "entries": entries,
+                           **({"alias": group["alias"]} if group.get("alias") else {})})
     return result
 
 
@@ -96,7 +110,8 @@ def list_bexplains() -> List[Dict[str, Any]]:
             found.append({
                 "file": os.path.relpath(path, root).replace("\\", "/"), "bundle": filename.endswith(BUNDLE_SUFFIX),
                 "groups": [{"index": index, "name": group["name"], "role": group["role"],
-                            "kind": group["entries"][0]["kind"], "count": len(group["entries"])}
+                            "kind": group["entries"][0]["kind"], "count": len(group["entries"]),
+                            **({"alias": group["alias"]} if group.get("alias") else {})}
                            for index, group in enumerate(groups)],
             })
     return sorted(found, key=lambda item: item["file"].lower())
@@ -172,7 +187,11 @@ def _export_entry(kind: str, latent: Any, meta: Dict[str, Any], vae: Any) -> Dic
         return {"kind": "audio", "audio_latent": latent, "ref_audio_t": int(latent.shape[-1]),
                 "duration_seconds": latent.shape[-1] / 40.0, "source_sample_rate": 32000,
                 "vae_sample_rate": int(meta.get("sample_rate") or 32000)}
-    pixels = vae.decode(latent)
+    # The HTTP exporter runs outside ComfyUI's inference queue. Retaining a
+    # decoder autograd graph for each preview exhausts VRAM on multi-view packs.
+    import torch
+    with torch.inference_mode():
+        pixels = vae.decode(latent)
     if pixels.ndim == 5:
         pixels = pixels.reshape(-1, *pixels.shape[-3:])
     pixels = pixels[..., :3].detach().cpu().float().clamp(0.0, 1.0)

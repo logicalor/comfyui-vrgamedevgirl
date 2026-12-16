@@ -56,6 +56,7 @@ for _minimax_mode, _instructions in MINIMAX_H3_SHORT_FILM_GUIDED_INSTRUCTIONS_BY
 # Story Mode's own instructions, separate from every other mode: editing them changes only Story Mode. The story
 # steps use the role-and-rules templates; the MiniMax copies start as the standard MiniMax instructions.
 STORY_MODE_INSTRUCTION_DEFAULTS = {
+    "project_vocal_framing": "",
     "story_mode_book": STORY_BOOK_TEMPLATE,
     "story_mode_chapter": STORY_CHAPTER_TEMPLATE,
     "story_mode_acts": STORY_ACTS_TEMPLATE,
@@ -71,6 +72,7 @@ STORY_MODE_INSTRUCTION_DEFAULTS = {
     "minimax_h3_story_mode_video_to_video": MINIMAX_H3_VIDEO_TO_VIDEO_INSTRUCTIONS,
 }
 STORY_MODE_INSTRUCTION_LABELS = {
+    "project_vocal_framing": "Project - Vocal Framing Guidance",
     "story_mode_book": "Story Mode - Story",
     "story_mode_chapter": "Story Mode - Rewrite Chapter",
     "story_mode_acts": "Story Mode - Acts",

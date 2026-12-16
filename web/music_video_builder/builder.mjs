@@ -8,6 +8,8 @@ import { createFaceFixTool } from "../VRGDG_FaceFixUI.js?v=20260716-1";
 import { createTaoMateTool } from "./taomate_tool.mjs";
 import { autoTaoMateCandidate } from "./taomate_auto.mjs";
 import { createMotionRecoveryTool, runMotionRecovery } from "./motion_recovery.mjs";
+import { discardSeedDraft } from "./seed_hunt_cleanup.mjs";
+import { createSeedHuntTool } from "./seed_hunt.mjs";
 
 import { normalizeOverlayTrackState } from "../VRGDG_OverlayTrack.js";
 import { normalizeOverlayLayerTrack } from "./overlay_layers.mjs";
@@ -155,7 +157,7 @@ import { createProjectSetup } from "./project_setup.mjs";
 import { createBeatCalibration } from "./beat_calibration.mjs";
 import { createLlmPopout } from "./llm_popout.mjs";
 import { createVideoPopout } from "./video_popout.mjs";
-import { createTimelineState, normalizeTimelineMarkers, activateSegmentVideoPath } from "./timeline_state.mjs";
+import { createTimelineState, normalizeTimelineMarkers, activateSegmentVideoPath, mediaPathKey } from "./timeline_state.mjs";
 import { createUiProfileActions } from "./ui_profiles.mjs";
 import { createMiniMaxReferences } from "./minimax_references.mjs";
 import { createIdLoraBuilder } from "./id_lora_builder.mjs";
@@ -602,6 +604,89 @@ export function openBuilder(node, options = {}) {
     },
   });
   toolsPane.append(makeToolRow(taoMateTool.button, "Configure TaoMate post-processing and apply it to the selected scene."));
+  const seedHuntSignature = (segment) => {
+    const settings = { ...miniMaxH3SettingsForSegment(segment) };
+    delete settings.seed; delete settings.two_pass_pass1_seed; delete settings.advanced_two_pass_pass1_seed;
+    return JSON.stringify({
+    id: segment?.id, start: segment?.start, end: segment?.end,
+    prompt: segment?.minimax_h3_prompt, pass2: segment?.minimax_h3_pass2_prompt,
+    settings,
+    image: segment?.custom_image_path, endImage: segment?.first_last_frame_end_image_path,
+    references: segment?.minimax_h3_reference_keys,
+    referencePaths: miniMaxRenderReferenceImagePaths(segment, miniMaxH3ModeForSegment(segment)),
+    refmods: miniMaxRefmodItemsForSegment(segment), videoReferences: segment?.minimax_h3_video_references,
+    audio: segment?.custom_audio_path, audioMask: segment?.audio_mask, projectAudio: currentProjectAudioPath(),
+    continuity: segment?.minimax_h3_continuity_source_video_path,
+    });
+  };
+  const removeSeedDraft = (owner, item, planId) => {
+    const project = String(projectInput.value || state.projectFolder || "").trim();
+    const segments = [...state.segments, ...(state.overlaySegments || [])];
+    if (!segments.some(s => planId ? s.shot_plan?.id === planId && s.shot_plan.shots.includes(owner) : s === owner)) {
+      throw Error("The project changed. Reopen Seed Hunt.");
+    }
+    return discardSeedDraft({
+      owner, item, planId, project, segments,
+      save: () => autoSaveSessionQuiet("delete seed draft", { force: true }),
+      deleteFile: path => postJson("/vrgdg/music_builder/delete_project_media", { project_folder: project, path }),
+    });
+  };
+  const seedHuntTool = createSeedHuntTool({
+    remove: item => removeSeedDraft(activeSegment(), item),
+    toast,
+    context: () => {
+      const segment = activeSegment();
+      return segment?.id ? { id: String(segment.id), project: String(projectInput.value || ""),
+        label: "Scene " + (state.segments.indexOf(segment) + 1),
+        signature: seedHuntSignature(segment), candidates: segment.seed_hunt_candidates || [] } : null;
+    },
+    runOne: async (scene, seed, onStatus) => {
+      const segment = activeSegment();
+      if (!segment || String(segment.id) !== scene.id || String(projectInput.value || "") !== scene.project || seedHuntSignature(segment) !== scene.signature) throw new Error("The selected scene or its settings changed. Start a new hunt.");
+      if (normalizeProjectVideoEngine(state.projectVideoEngine) !== "minimax_h3") throw new Error("Seed Hunt requires MiniMax H3 with a two-pass workflow.");
+      if (await autoSaveSessionQuiet("before seed hunt") === false) throw new Error("Save the project before rendering drafts.");
+      await postJson("/vrgdg/seed_hunt/preflight", {}, 30000);
+      const index = state.segments.indexOf(segment);
+      if (index < 0) throw new Error("Seed Hunt currently supports base timeline scenes only.");
+      const previousStatus = segment.video_status;
+      let result;
+      try {
+        result = await renderMiniMaxSceneVideoWithProgress(segment, index, { set: onStatus }, { renderPhase: "draft", seedHunt: true, seed });
+      } finally { segment.video_status = previousStatus; renderList(); }
+      if (String(projectInput.value || "") !== scene.project || seedHuntSignature(segment) !== scene.signature || !state.segments.includes(segment)) throw new Error(`The scene changed while rendering. Preview was not selected; file: ${result.videoPath}`);
+      const candidate = { ...result, signature: scene.signature };
+      if (!Array.isArray(segment.seed_hunt_candidates)) segment.seed_hunt_candidates = [];
+      segment.seed_hunt_candidates.push(candidate);
+      if (await autoSaveSessionQuiet("seed hunt preview") === false) throw new Error("Preview rendered but could not be saved in the project.");
+      return candidate;
+    },
+    choose: async (candidate) => {
+      const segment = activeSegment();
+      if (!segment || !(segment.seed_hunt_candidates || []).includes(candidate) || candidate.signature !== seedHuntSignature(segment)) throw new Error("This draft belongs to different scene settings. Restore those settings or render a new hunt.");
+      pushHistory();
+      const settings = cloneMiniMaxH3Settings(miniMaxH3SettingsForSegment(segment));
+      settings.seed = candidate.seed;
+      settings.two_pass_pass1_seed = candidate.seed;
+      settings.advanced_two_pass_pass1_seed = candidate.seed;
+      segment.minimax_h3_settings = settings;
+      segment.use_scene_minimax_h3_settings = true;
+      activateSegmentVideoPath(segment, candidate.videoPath, candidate.thumbnailPath || "");
+      const selectedIndex = segment.video_history.findIndex(item => mediaPathKey(item) === mediaPathKey(candidate.videoPath));
+      if (selectedIndex >= 0) { segment.video_history_index = selectedIndex; segment.video_path = candidate.videoPath; }
+      segment.video_source_path = candidate.videoPath;
+      segment.minimax_h3_stage1_path = candidate.videoPath;
+      segment.minimax_h3_stage1_source_path = candidate.videoPath;
+      segment.minimax_h3_stage2_path = ""; segment.minimax_h3_stage2_source_path = "";
+      segment.minimax_h3_timing = candidate.timing;
+      segment.minimax_h3_draft = { id: candidate.draftId, video_path: candidate.videoPath };
+      segment.video_status = "done"; segment.preview_mode = "video"; segment.video_cache_bust = Date.now();
+      segment.video_timing_invalidated = false;
+      syncMiniMaxH3Panel();
+      syncPreview(segment); render();
+      if (await autoSaveSessionQuiet("seed hunt draft selected") === false) throw new Error("The draft was selected but the project could not be saved.");
+    },
+  });
+  toolsPane.append(makeToolRow(seedHuntTool.button, "Compare MiniMax H3 Pass 1 drafts across seeds, then choose one for finalization."));
   const motionTool = createMotionRecoveryTool({
     toast,
     getContext: () => {
@@ -863,7 +948,7 @@ export function openBuilder(node, options = {}) {
     miniMaxAudioNote, miniMaxAudioVaePicker, miniMaxAutoTimeAllScenesButton, miniMaxAutoTimeBeforePrompt,
     miniMaxRefreshApprovedTimingsButton,
     miniMaxClipPicker, miniMaxContinuityMode, miniMaxContinuityNote, miniMaxContinuitySection, miniMaxContinuityPromptFromLastFrame,
-    miniMaxCooldownFrames, miniMaxCreatePromptButton, miniMaxDenoise, miniMaxDiffusionModelPicker, miniMaxEnhancePromptButton,
+    miniMaxCooldownFrames, miniMaxCloseUpButton, miniMaxCreatePromptButton, miniMaxDenoise, miniMaxDiffusionModelPicker, miniMaxEnhancePromptButton,
     miniMaxEasyCacheBypass, miniMaxEasyCacheEndPercent, miniMaxEasyCacheReuseThreshold,
     miniMaxEasyCacheSettings, miniMaxEasyCacheStartPercent, miniMaxEasyCacheVerbose,
     miniMaxEditContinuityPromptInstructionsButton, miniMaxEditInstructionsButton, miniMaxEnginePanel,
@@ -983,6 +1068,17 @@ export function openBuilder(node, options = {}) {
   ltxVideoPanel.style.cssText = "display:flex;flex-direction:column;gap:10px;";
   ltxVideoPanel.append(videoModeChooser, importCustomVideoPanel, videoSubTabs.wrapper);
   videoPanel.append(ltxVideoPanel, miniMaxEnginePanel);
+  const editShotsButton = makeButton("Edit & render shots");
+  editShotsButton.title = "Open the selected scene’s shot breakdown in Story Builder, Step 7.";
+  editShotsButton.onclick = () => {
+    const scene = activeSegment();
+    if (!scene || !state.segments.includes(scene)) return toast("Select a base scene first.", true);
+    updateActiveFromInputs();
+    saveMiniMaxH3SettingsFromPanel();
+    saveMiniMaxSceneInputsFromPanel();
+    openStoryBuilder({ tab: "prompts", shotsFor: scene.id });
+  };
+  miniMaxSceneVideoButton.after(editShotsButton);
   audioPanel.append(
     makeSettingsSection("Scene Audio", [
       audioSummary,
@@ -1251,6 +1347,7 @@ export function openBuilder(node, options = {}) {
     autoBuildPreparation: normalizeAutoBuildPreparation({}),
     autoBuildDraft: null,
     wizardBetaDraft: null,
+    storyDevelopment: null,
     postProcessTab: "luts",
     adjustLivePreview: false,
     adjustLivePreviewTimer: null,
@@ -1566,7 +1663,7 @@ export function openBuilder(node, options = {}) {
     miniMaxPass2PromptField, miniMaxPassButtons, miniMaxPassChooser, miniMaxPrompt,
     miniMaxPromptCharacterStatus, miniMaxPromptRunnerNote, miniMaxReferenceButtons,
     miniMaxReferenceConditioningSettings, miniMaxRefImageSize, miniMaxSageAttention, miniMaxSamplerName,
-    miniMaxSamplerSettings, miniMaxSceneImageUse, miniMaxSceneImageUseField, miniMaxSceneVideoButton,
+    miniMaxSamplerSettings, miniMaxSceneImageUse, miniMaxSceneImageUseField, miniMaxSceneVideoButton, editShotsButton,
     miniMaxScheduler, miniMaxSeed, miniMaxSeedField, miniMaxSettingsScopeNote, miniMaxSpeakerAssignmentList,
     miniMaxSpeakerAssignmentNote, miniMaxStartFrameCharacterInfluence,
     miniMaxStartFrameCharacterInfluenceField, miniMaxStartFrameReferenceNote, miniMaxSteps, miniMaxSubTabs,
@@ -2092,6 +2189,7 @@ export function openBuilder(node, options = {}) {
   } = createLyricCues({
     i2vVideoSettingsForSegment, isMiniMaxBuiltInSpeakerAssignmentMode, isMiniMaxSingerAssignmentMode,
     lyricSingersInput, miniMaxH3ModeForSegment, state,
+    miniMaxH3SettingsForSegment: (...args) => miniMaxH3SettingsForSegment(...args),
     activeSegment: (...args) => activeSegment(...args),
     allEditableSegments: (...args) => allEditableSegments(...args),
     currentGlobalTime: (...args) => currentGlobalTime(...args),
@@ -2315,7 +2413,7 @@ export function openBuilder(node, options = {}) {
   // saves the session, then lets /apply_commit write the compiled scene SRT under the one-time token.
   // No prompt generation, render, main-audio or approved-SRT write happens here; derived prompt files are
   // deliberately not regenerated because the compiled scenes carry no prompts.
-  const applyScenePlan = async ({ plan, guidance = "", useBeats = true } = {}) => {
+  const applyScenePlan = async ({ plan, guidance = "", useBeats = true, storyReplacement = null } = {}) => {
     const planId = String(plan?.plan_id || "");
     if (!planId) throw new Error("There is no scene plan to apply.");
     const projectFolder = activeProjectFolderForSave?.() || state.projectFolder || projectInput.value || "";
@@ -2333,6 +2431,12 @@ export function openBuilder(node, options = {}) {
       guidance: String(guidance || ""),
       use_beats: Boolean(useBeats),
     }, 60000);
+    if (storyReplacement) {
+      storyReplacement.guard();
+      if (JSON.stringify(preview.replacement) !== JSON.stringify(storyReplacement.reviewed)) {
+        throw Error("The contents being replaced changed. Review a fresh timeline proposal.");
+      }
+    }
     const confirmation = preview?.confirmation && typeof preview.confirmation === "object" ? preview.confirmation : {};
     const applied = await postJson(`${plannerBase}/apply`, {
       project_folder: projectFolder,
@@ -2347,6 +2451,7 @@ export function openBuilder(node, options = {}) {
       guidance: String(guidance || ""),
       use_beats: Boolean(useBeats),
     }, 120000);
+    storyReplacement?.guard();
     const scenes = Array.isArray(applied?.scenes) ? applied.scenes : [];
     if (!scenes.length) throw new Error("The apply response did not include compiled scenes.");
     if (Number(applied.scene_count) && Number(applied.scene_count) !== scenes.length) {
@@ -2367,6 +2472,8 @@ export function openBuilder(node, options = {}) {
     const expectedSceneCount = Number(applied.scene_count || compiledSegments.length);
     let savedRevision = baseRevision;
     const snapshot = {
+      story: storyReplacement && { builderStoryLayer: state.builderStoryLayer,
+        storyDevelopment: state.storyDevelopment, fluxReferenceBuilder: state.fluxReferenceBuilder },
       segments: cloneForApply(state.segments),
       overlaySegments: cloneForApply(state.overlaySegments),
       overlayTrack: cloneForApply(state.overlayTrack),
@@ -2381,6 +2488,7 @@ export function openBuilder(node, options = {}) {
       showTimelineLyricNotes: state.showTimelineLyricNotes,
     };
     const restoreSnapshot = () => {
+      if (snapshot.story) Object.assign(state, snapshot.story);
       state.segments = snapshot.segments;
       state.overlaySegments = snapshot.overlaySegments;
       state.overlayTrack = snapshot.overlayTrack;
@@ -2403,6 +2511,16 @@ export function openBuilder(node, options = {}) {
       applyState: () => {
         pushHistory();
         state.segments = compiledSegments;
+        if (storyReplacement) {
+          state.storyDevelopment = storyReplacement.development;
+          state.builderStoryLayer = normalizeBuilderStoryLayer({ ...state.builderStoryLayer,
+            story_acts: [], story_scene_plan: [], story_stamps: {}, story_chapter_counts: {} });
+          const refs = normalizeFluxReferenceBuilder(state.fluxReferenceBuilder);
+          for (const key of ["subject_scene_map", "extra_scene_map", "performer_scene_map", "scene_map",
+            "scene_trigger_map", "ingredients_scene_map", "ingredients_auto_map_sources"]) refs[key] = {};
+          for (const location of refs.locations) location.story_act_ids = [];
+          state.fluxReferenceBuilder = refs;
+        }
         // Same overlay replacement semantics as the server commit: replacing the base timeline clears
         // overlay clips and detached overlay track/layer state. The snapshot above restores it on failure.
         state.overlaySegments = [];
@@ -2620,7 +2738,7 @@ export function openBuilder(node, options = {}) {
   });
 
   const {
-    applyMiniMaxH3NativeVoiceBlock, assembleMiniMaxH3PromptFromCreative, assertValidMiniMaxH3FinalPrompt,
+    applyMiniMaxH3NativeVoiceBlock, assembleMiniMaxH3PromptFromCreative, assertValidMiniMaxH3FinalPrompt, miniMaxH3LipSyncCloseUp,
     ensureAutoTimedSingerCuesBeforePrompt, miniMaxH3CreativePromptContextForSegment,
     miniMaxH3ImageReferencePromptItems, miniMaxH3PromptCharacterBudget, miniMaxH3PromptVisionImages,
     miniMaxH3PromptVisionImagesForRunner, miniMaxPromptReferenceMismatch, miniMaxPromptReferenceSignature,
@@ -2643,6 +2761,21 @@ export function openBuilder(node, options = {}) {
     miniMaxH3FrameContinuityPromptEnabled: (...args) => miniMaxH3FrameContinuityPromptEnabled(...args),
   });
 
+  miniMaxCloseUpButton.onclick = () => {
+    const segment = activeSegment();
+    if (!segment) return toast("Select a scene first.");
+    try {
+      const prompt = miniMaxH3LipSyncCloseUp(segment);
+      if (!window.confirm("Replace the current scene prompt with this single close-up? No render will start.\n\n" + prompt)) return;
+      pushHistory();
+      miniMaxPrompt.value = prompt;
+      miniMaxPrompt.dispatchEvent(new Event("input", { bubbles: true }));
+      segment.minimax_h3_prompt_origin = "manual";
+      segment.minimax_h3_prompt_reference_binding = { prompt, signature: miniMaxPromptReferenceSignature(segment, miniMaxH3ModeForSegment(segment)) };
+      miniMaxPrompt.focus();
+    } catch (error) { toast(error.message); }
+  };
+
   const { openFluxReferenceBuilderModal } = createReferenceBuilder({
     activeSegment, advanceZImageSeedAfterRun, allEditableSegments, autoSaveSessionQuiet,
     createDetailedLocationDescriptionWithGemma, createProgressWindow, currentVideoMode,
@@ -2661,7 +2794,17 @@ export function openBuilder(node, options = {}) {
   });
 
   // Story Mode workspace; the toolbar's Storyboard button opens it for Story Mode projects.
-  const { openStoryBuilder } = createStoryBuilder({
+  const { openStoryBuilder, openStoryDevelopment } = createStoryBuilder({
+    applyScenePlan,
+    syncVideoTypeControl,
+    removeSeedDraft,
+    runSceneShots: (...args) => runSceneShots(...args),
+    shotContext: (...args) => shotContext(...args),
+    checkShotSettings: scene => checkShotSettings(scene),
+    validateShotPrompt: (...args) => validateShotPrompt(...args),
+    shotImages: scene => miniMaxOrderedImageReferenceItemsForSegment(scene, "reference_to_video"),
+    shotReferences: scene => state.miniMaxH3Settings?.pipeline === "refmod" ? miniMaxRefmodItemsForSegment(scene) : null,
+    shotCues: scene => normalizeLyricCueMapForSegment(scene, undefined, { forPerformance: true }),
     autoSaveSessionQuiet, createProgressWindow, normalizeBuilderStoryLayer, openFluxReferenceBuilderModal,
     openLyricMappingWorkflowModal, openLyricReviewModal, pushHistory, state,
     getLlmPayload: () => ({ ...textGemmaRunnerPayload(), model_file: state.textGemmaRunner === "qwen_local"
@@ -2896,7 +3039,7 @@ export function openBuilder(node, options = {}) {
   miniMaxEnhancePromptButton.onclick = () => enhanceMiniMaxH3PromptWithLLM();
 
   const {
-    createMiniMaxSceneVideo, createSceneVideo, miniMaxH3FrameContinuityPromptEnabled, openStitchPreviewModal, stitchPreviewFromSegments,
+    checkShotSettings, validateShotPrompt, runSceneShots, shotContext, createMiniMaxSceneVideo, createSceneVideo, miniMaxH3FrameContinuityPromptEnabled, openStitchPreviewModal, stitchPreviewFromSegments,
     renderImageSlideshowPreview, renderMiniMaxSceneVideoWithProgress, renderSceneVideoWithProgress,
     runGemmaThenCreateSceneVideo, stitchRenderedScenes,
   } = createVideoRender({
@@ -2915,7 +3058,7 @@ export function openBuilder(node, options = {}) {
     miniMaxH3Int8MoEProblems, miniMaxH3Ref2VaMoEProblems,
     miniMaxH3ModeForSegment, miniMaxH3PromptVisionImages, miniMaxH3SceneImageIsPromptInspiration,
     miniMaxH3SettingsForSegment, miniMaxOrderedImageReferenceItemsForSegment, miniMaxPrompt,
-    miniMaxPromptReferenceMismatch, miniMaxReferenceKeysForSegment, miniMaxRefmodItemsForSegment, miniMaxRenderReferenceImagePaths,
+    miniMaxPromptReferenceSignature, miniMaxPromptReferenceMismatch, miniMaxReferenceKeysForSegment, miniMaxRefmodItemsForSegment, miniMaxRenderReferenceImagePaths,
     miniMaxSceneVideoButtons, nextOverlaySlotNumber, persistIngredientsSheetImages,
     prepareFLFRenderedFrameNextScene, previousAutoChainSourceSegment, projectInput, promptRunnerActionName,
     pushHistory, render, renderList, requireActiveSegment, rtvReferencesForSegment,
@@ -3084,6 +3227,7 @@ export function openBuilder(node, options = {}) {
   });
 
   const { createSceneBeats, createVideoPrompts, openWizardFromBuilder } = createWizardBridge({
+    openStoryDevelopment,
   activeProjectFolderForSave, activeSegment, allEditableSegments, audioInput, autoSaveSessionQuiet,
   chooseProjectAudioFile, confirmAndRunZImageAll, createProgressWindow,
   createScenesFromTimestampedLyrics, createSceneVideoActions, createSceneVideoButtons,

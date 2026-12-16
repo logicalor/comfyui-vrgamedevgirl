@@ -189,6 +189,48 @@ class PlannerRouteFlowTests(unittest.TestCase):
         ]
         return {path: open(path, "rb").read() for path in paths if os.path.isfile(path)}
 
+    def test_narrative_scenes_can_span_the_song_without_changing_traditional_settings(self):
+        before = self.protected_bytes()
+        for options in ({}, {"pacing_target_us": 18_000_000}):
+            with patch.object(routes, "_request_plan", return_value={"selection": {"cut_ids": []}}) as request:
+                report = routes.plan_operation({"project_folder": self.project, "expected_save_revision": 1,
+                                                "narrative_scenes": True, "use_beats": False, **options})
+                if not options:
+                    self.assertTrue(request.call_args.args[-1]["narrative_scenes"])
+                    self.assertNotIn("hard maximum", str(request.call_args.args[1]))
+            plan = report["plan"]
+            self.assertEqual(len(plan["compiled"]["scenes"]), 1)
+            self.assertEqual(plan["compiled"]["scenes"][0]["end_us"], 20_000_000)
+            preview = routes.apply_preview_operation(self.plan_payload(plan, use_beats=False))
+            self.assertEqual(preview["scene_count"], 1)
+            applied = routes.apply_operation(self.plan_payload(plan, use_beats=False))
+            self.assertEqual(applied["scene_count"], 1)
+            self.assertEqual(len(applied["scenes"][0]["scene_plan"]["source_fragments"]), 4)
+            self.assertEqual(self.protected_bytes(), before)
+
+    def test_whole_srt_preview_replaces_grouping_without_rewriting_source_or_session(self):
+        before = self.protected_bytes()
+        with patch.object(routes, "_request_plan", side_effect=AssertionError("unexpected LLM")):
+            report = routes.plan_operation({"project_folder": self.project, "expected_save_revision": 1,
+                                            "whole_cues": True, "fewest_scenes": True, "use_beats": False})
+        scenes = report["plan"]["compiled"]["scenes"]
+        self.assertEqual(scenes[0]["start_us"], 0)
+        self.assertEqual(scenes[-1]["end_us"], 20000000)
+        fragments = [f for scene in scenes for f in scene["source_fragments"]]
+        self.assertEqual(len(fragments), 4)
+        self.assertTrue(all(f["kind"] == "whole" for f in fragments))
+        preview = routes.apply_preview_operation(self.plan_payload(report["plan"], use_beats=False))
+        self.assertEqual(preview["scene_count"], len(scenes))
+        self.assertEqual(self.protected_bytes(), before)
+
+    def test_whole_cues_exclude_word_gaps_and_reject_excessive_durations(self):
+        source = {"cues": [{"start_us": 10, "end_us": 50}]}
+        catalog = {"cuts": [{"time_us": v} for v in (10, 25, 50)], "settings": {"hard_max_us": 40}, "duration_us": 60}
+        self.assertEqual([c["time_us"] for c in routes._whole_cue_choices(source, catalog)["cuts"]], [10, 50])
+        catalog["settings"]["hard_max_us"] = 39
+        with self.assertRaises(contracts.ScenePlanError):
+            routes._whole_cue_choices(source, catalog)
+
     def test_state_exposes_approved_words_only_when_explicitly_requested(self):
         before = self.protected_bytes()
         ordinary = routes.state_operation({"project_folder": self.project})

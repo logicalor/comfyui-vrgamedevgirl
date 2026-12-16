@@ -18,7 +18,7 @@ function fixture() {
     const events = {};
     return { value: '', checked: false, events, addEventListener: (name, fn) => { events[name] = fn; } };
   };
-  const context = { state: { miniMaxH3Settings: { latent_context_frames: 22, video_mode: 'text_to_video' } }, saved: 0 };
+  const context = { continuityInput: null, state: { miniMaxH3Settings: { latent_context_frames: 22, video_mode: 'text_to_video' } }, saved: 0 };
   for (const name of new Set((saver + bindings).match(/\bminiMax[A-Z]\w*/g))) {
     context[name] = { ...control(), input: control(), dataset: {} };
   }
@@ -37,7 +37,7 @@ function fixture() {
     autoSaveSessionQuiet: async () => { context.saved++; },
   });
   vm.createContext(context);
-  vm.runInContext(getter + saver
+  vm.runInContext(functionSource(source, 'miniMaxPickerLoraName') + getter + saver
     + section('  const persistMiniMaxSettings =', '  for (const picker of [miniMaxDiffusionModelPicker')
     + bindings
     + section('  for (const control of [miniMaxKeyframes.transitionStyle', '  miniMaxUseLoras.input.addEventListener'), context);
@@ -115,4 +115,13 @@ test('global wizard transition edits target project settings even with a locked 
   c.miniMaxKeyframes.transitionStyle.events.change();
   assert.equal(c.state.miniMaxH3Settings.i2v_transition_style, 'dreamlike_dissolve');
   assert.equal(c.selected.minimax_h3_settings.i2v_transition_style, 'custom');
+});
+
+test('a masked shot overrides context length without changing scene settings', () => {
+  const f = fixture();
+  f.choose(90);
+  f.context.continuityInput = {contextFrames: 39};
+  assert.equal(f.renderValue(),39);
+  f.context.continuityInput = null;
+  assert.equal(f.renderValue(),90);
 });

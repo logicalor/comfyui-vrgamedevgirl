@@ -907,6 +907,7 @@ export function createSession({
       auto_build_preparation: normalizeAutoBuildPreparation(state.autoBuildPreparation),
       auto_build_draft: state.autoBuildDraft || null,
       wizard_beta_draft: state.wizardBetaDraft,
+      story_development: state.storyDevelopment,
       render_logs: normalizeRenderLogs(state.renderLogs),
       active_render_log_id: state.activeRenderLogId || "",
     };
@@ -1159,6 +1160,7 @@ export function createSession({
         state.autoBuildPreparation = normalizeAutoBuildPreparation(data.session.auto_build_preparation || data.session.autoBuildPreparation || {});
         state.autoBuildDraft = data.session.auto_build_draft || null;
         state.wizardBetaDraft = data.session.wizard_beta_draft || null;
+        state.storyDevelopment = data.session.story_development || null;
         state.renderLogs = normalizeRenderLogs(data.session.render_logs || state.renderLogs);
         state.activeRenderLogId = data.session.active_render_log_id || state.renderLogs[state.renderLogs.length - 1]?.id || "";
         state.textGemmaRunner = data.session.text_gemma_runner || state.textGemmaRunner || "builtin";
@@ -1310,7 +1312,7 @@ export function createSession({
       segment.video_backup_thumbnail_paths = Array.isArray(videoBackupThumbnails[sceneKey]) ? videoBackupThumbnails[sceneKey] : [];
       // A reviewed TaoMate candidate is a project-owned active take, not a
       // missing canonical render to replace during the automatic recovery scan.
-      const candidateRoots = ["taomate_candidates", "motion_recovery_candidates"].map((name) => `${mediaPathKey(projectFolder)}/${name}/`);
+      const candidateRoots = ["taomate_candidates", "motion_recovery_candidates", "shot_takes"].map((name) => `${mediaPathKey(projectFolder)}/${name}/`);
       if (candidateRoots.some((root) => mediaPathKey(segment.video_path).startsWith(root))) {
         normalizeSegmentVideoHistory(segment);
         return;
@@ -1461,6 +1463,7 @@ export function createSession({
       state.autoBuildPreparation = normalizeAutoBuildPreparation(session.auto_build_preparation || session.autoBuildPreparation || {});
       state.autoBuildDraft = session.auto_build_draft || null;
       state.wizardBetaDraft = session.wizard_beta_draft || null;
+      state.storyDevelopment = session.story_development || null;
       resetBuilderETA();
       state.renderLogs = normalizeRenderLogs(session.render_logs);
       state.activeRenderLogId = session.active_render_log_id || state.renderLogs[state.renderLogs.length - 1]?.id || "";

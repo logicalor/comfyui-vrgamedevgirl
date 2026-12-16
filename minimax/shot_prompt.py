@@ -127,8 +127,8 @@ MINIMAX_H3_CRAFT_ACTING = (
     "Faces stay dry, with no tears, crying, wet eyes, glistening skin or sweat."
 )
 MINIMAX_H3_CRAFT_SILENT = (
-    "SILENT PEOPLE: Name every visible person who is not singing or speaking at that moment and state that their lips stay pressed together, "
-    "while their eyes, brows, cheeks and closed-mouth expressions remain active. Silence restricts vocals, not facial acting. For example '<Subject 2> remains silent, her brows pinching before one brow arches toward the singer.' Give each visible supporting person a different reaction suited to the scene and requested facial intensity, without adding speech, singing or audible laughter."
+    "SILENT PEOPLE: Keep unassigned supporting people silent. Show listening through gaze and posture, "
+    "with expressive eyes and brows. For assigned performers, leave the mouth free to follow the audio throughout each phrase. Avoid held mouth poses even when describing pauses. For example '<Subject 2> remains silent, her brows pinching before one brow arches toward the singer.' Give each visible supporting person a different reaction suited to the scene and requested facial intensity, without adding speech, singing or audible laughter."
 )
 MINIMAX_H3_CRAFT_FRAMING = (
     "FACES WHILE SINGING OR SPEAKING: Unless a per-shot framing above says otherwise, frame a person who is singing or speaking "
@@ -609,12 +609,11 @@ def life_movements(character_speed: float, seed: str = "") -> List[str]:
 
 
 def opening_wrapper(style: str, continuous: bool = False, guidance: str = "") -> str:
-    """The opening of detailed_description: the style name and its look, then the continuity sentence."""
+    """The opening names the style; its look is expressed in the generated shots."""
     continuity = f" {CONTINUOUS_CUTS_OPENING}" if continuous else ""
-    look = f": {guidance.strip()}" if guidance and guidance.strip() else "."
     style_name = re.sub(r"\bmusic[ -]video(?:\s+music[ -]video)+$", "music-video",
                         f"{str(style or 'photorealistic cinematic').strip()} music-video", flags=re.I)
-    return f"detailed_description:\nThe target video is in a {style_name} style{look}{continuity}\n\n"
+    return f"detailed_description:\nThe target video is in a {style_name} style.{continuity}\n\n"
 
 
 def _clean_sentence_start(text: str) -> str:
@@ -752,7 +751,7 @@ def shot_body(descriptions: List[str], cut_plan: Dict[str, Any]) -> str:
 
 
 def assemble_prompt(descriptions: List[str], cut_plan: Dict[str, Any], style: str, guidance: str = "") -> str:
-    """The saved prompt for a reference-to-video scene. ``guidance`` is the video style's look for the opening line."""
+    """The saved prompt for a reference-to-video scene; style guidance is provided to the writer separately."""
     return f"{opening_wrapper(style, bool(cut_plan.get('continuous')), guidance)}{shot_body(descriptions, cut_plan)}".strip()
 
 
@@ -1417,6 +1416,8 @@ def build_shot_task(
                 role = ("SPEAKS only its own assigned lines from the Exact dialogue order, with visible lip sync"
                         if item["label"] in speaker_labels
                         else "does not speak or lip sync; listens and reacts silently with a relaxed closed mouth")
+            elif speaking and audio_mode == "input_audio":
+                role = "SPEAKS the assigned words in sync with <Audio 1>. Keep the face clearly visible through the last syllable of each spoken line"
             elif audio_mode == "built_in_audio":
                 role = "SINGS and lip-syncs the exact lyric line with visible mouth, lip, and jaw movement"
             else:

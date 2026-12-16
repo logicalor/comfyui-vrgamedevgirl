@@ -141,3 +141,18 @@ test('only fitting RefMods are offered for a part', () => {
   assert.deepEqual([refmodFitsRole(image, 'identity'), refmodFitsRole(video, 'motion'), refmodFitsRole(image, 'motion'),
     refmodFitsRole(image, 'voice'), refmodFitsRole(entry, 'identity')], [true, true, false, false, false]);
 });
+
+test('BExplains defaults survive Studio edits, saving and card normalization', () => {
+  const form = newForm();
+  addBExplainsParts(form, { file: 'hall.safetensors', groups: [
+    { index: 0, name: 'Hall', role: 'location', alias: 'OldHall', kind: 'image' }] });
+  assert.equal(form.type, 'location');
+  assert.equal(form.parts[0].alias, 'OldHall');
+  form.parts[0].alias = 'Hall';
+  const part = requestFromForm(form).parts[0];
+  const entry = { name: 'packs/location/Hall', pack_type: 'location', parts: [{ ...part, id: 'hall', kind: 'image' }] };
+  assert.equal(formFromPack(entry).parts[0].alias, 'Hall');
+  assert.equal(packCardRefmod(entry).pack.parts[0].alias, 'Hall');
+  form.parts[0].alias = 'd';
+  assert.ok(formProblems(form).length);
+});

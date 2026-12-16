@@ -1341,7 +1341,7 @@ def _refpack_binding(pack: Dict[str, Any], picked: Dict[str, Any], existing: Dic
     saved = existing.get("refmod") if isinstance(existing.get("refmod"), dict) and existing["refmod"].get("name") == pack["name"] else {}
     keys = ("id", "role", "label", "description", "default", "kind", "count", "tokens")
     card_pack: Dict[str, Any] = {"type": pack["pack_type"], "parts": [
-        {k: part[k] for k in (*keys, "pose", "frames") if k in part} for part in pack["parts"]]}
+        {k: part[k] for k in (*keys, "pose", "frames", "alias") if k in part} for part in pack["parts"]]}
     if str(pack.get("prompt_notes") or "").strip():
         card_pack["notes"] = str(pack["prompt_notes"]).strip()
     kept = (saved.get("pack") or {}).get("on")

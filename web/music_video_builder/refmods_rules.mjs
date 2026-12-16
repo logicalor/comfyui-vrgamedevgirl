@@ -37,9 +37,9 @@ export const REFMOD_RULES_SECTIONS = [
   {
     title: "Using RefMods in a project",
     items: [
-      "Switch the project to the RefMod pipeline in the MiniMax panel. Then every reference card is a saved RefMod.",
+      "Switch the project to the RefMod pipeline in the MiniMax panel. Cards can mix saved RefMods, RefPacks and ordinary images.",
       "In the Reference Builder, pick a RefMod on a card, map the card to the scenes that use it, and set its strength from 0 to 1. A strength of 0 leaves it out.",
-      "A scene can hold up to 24 RefMods. The scene shows its token total and warns above 6,000. A very large RefMod can dominate a smaller one.",
+      "A scene can hold up to 8 references, including enabled pack parts and ordinary images. The scene shows its token total and warns above 8,192. A very large RefMod can dominate a smaller one.",
       "Order in a scene: characters and creatures, extras, clothing, objects, props and vehicles, then the background. Labels are numbered per kind in that order, so the prompt and the render always agree.",
       "Clothing is used only in the scenes that select it. Tick its card in Review Lines + Map Performers (the props, clothing and vehicles box). \"Worn by\" says who wears it. A clothing card a scene does not select is not sent to the render.",
     ],

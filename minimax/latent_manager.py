@@ -310,6 +310,7 @@ def calculate_minimax_h3_timing(
     source_duration_seconds=None,
     fps=H3_FPS,
     max_frame_count=H3_MAX_FRAME_COUNT,
+    shot_max_frames=None,
     pad_warmup=False,
 ):
     """Create the complete render/trim timing plan for one Builder scene.
@@ -374,6 +375,8 @@ def calculate_minimax_h3_timing(
     context_frames = frames_covering_duration(context_duration, frame_rate)
     h3_frames = align_h3_frame_count(context_frames)
     maximum = _non_negative_int(max_frame_count, "max_frame_count")
+    if shot_max_frames is not None:
+        maximum = min(maximum, _non_negative_int(shot_max_frames, "shot_max_frames"))
     if h3_frames > maximum:
         raise ValueError(
             "The scene plus available warm-up/cool-down requires "

@@ -185,6 +185,7 @@ def _card_pack_fields(pack):
         parts.append({
             "id": _clean_scene_text(part.get("id"), 80),
             "role": _clean_scene_text(part.get("role"), 40),
+            **({"alias": str(part["alias"]).strip()} if part.get("alias") else {}),
             "label": _clean_scene_text(part.get("label"), 120),
             "description": _clean_scene_text(part.get("description"), 1000),
             "default": part.get("default") is not False,

@@ -146,6 +146,50 @@ class ScriptedLLM:
 
 
 class StoryPlanBuilderTests(unittest.TestCase):
+    def test_defaults_reach_acts_and_plan_with_scene_values(self):
+        payload = make_payload(8)
+        payload["scene_defaults"] = {"video_style": "cosmic_horror", "camera_motion_speed": 5,
+                                     "temporal_allow_background_extras": False}
+        payload["scenes"][0]["scene_defaults"] = {"camera_motion_speed": 0}
+        llm = ScriptedLLM()
+        with patch.object(story_plan, "_run", llm):
+            payload["story_layer"].update(story_plan.build_story_acts(payload)["story_layer"])
+            act_prompt = llm.prompts[0]
+            story_plan.build_story_scene_plan(payload)
+        self.assertIn("video_style: cosmic_horror", act_prompt)
+        self.assertNotIn("camera_motion_speed: 5", act_prompt)
+        plan_prompt = next(p for p in llm.prompts if "SCENE DEFAULTS:" in p)
+        self.assertIn("camera_motion_speed: 5", plan_prompt)
+        self.assertIn("Scene 1: camera_motion_speed: 0", plan_prompt)
+        self.assertIn("temporal_allow_background_extras: False", plan_prompt)
+
+    def test_scene_plan_returns_notes_only_for_requested_complete_scenes(self):
+        payload = make_payload(8)
+        llm = ScriptedLLM()
+        with patch.object(story_plan, "_run", llm):
+            payload["story_layer"].update(story_plan.build_story_acts(payload)["story_layer"])
+        act = payload["story_layer"]["story_acts"][0]
+        target = act["scene_ids"][0]
+        def notes_reply(payload_, instruction, *, label, **kwargs):
+            self.assertIn('director_note', instruction)
+            numbers = [int(n) for n in re.findall(r"^Scene (\d+) \(", instruction, re.M)]
+            return json.dumps({"scenes": [{"scene": n, "story_slice": "Action", "spot": "Hall",
+                "mood": "tense", "performance": "singing", "director_note": "Look",
+                "video_note": "Motion", "planning_note": "Continuity"} for n in numbers]}), {"runner": "fake"}
+        with patch.object(story_plan, "_run", notes_reply):
+            result = story_plan.build_story_scene_plan({**payload, "act_id": act["id"], "scene_ids": [target]})
+        self.assertEqual(result["scene_note_updates"], {target: {"timeline_note": "Look", "i2v_notes": "Motion", "notes": "Continuity"}})
+        self.assertEqual(result["scene_note_warnings"], [])
+
+    def test_missing_or_failed_generated_notes_do_not_replace_existing(self):
+        payload = make_payload(8)
+        llm = ScriptedLLM()
+        with patch.object(story_plan, "_run", llm):
+            payload["story_layer"].update(story_plan.build_story_acts(payload)["story_layer"])
+            result = story_plan.build_story_scene_plan(payload)
+        self.assertEqual(result["scene_note_updates"], {})
+        self.assertTrue(result["scene_note_warnings"])
+
     def run_steps(self, payload):
         llm = ScriptedLLM()
         with patch.object(story_plan, "_run", llm):

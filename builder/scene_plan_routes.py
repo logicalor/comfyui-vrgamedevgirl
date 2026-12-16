@@ -7,6 +7,7 @@ the approved SRT/words/stems, session, scene SRT, prompts, media or main audio.
 """
 
 import asyncio
+from bisect import bisect_left
 import copy
 import os
 import time
@@ -380,15 +381,73 @@ def state_operation(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _whole_cue_choices(source, catalog):
+    """Restrict the LLM choices without changing the reproducible compiler catalog."""
+    cues = source.get("cues") or []
+    choices = [cut for cut in catalog["cuts"] if not any(
+        cue["start_us"] < cut["time_us"] < cue["end_us"] for cue in cues)]
+    edges = [0, *(c["time_us"] for c in choices), catalog["duration_us"]]
+    longest = max(b - a for a, b in zip(edges, edges[1:]))
+    if longest > catalog["settings"]["hard_max_us"]:
+        raise contracts.ScenePlanError("COMPILE_INVALID",
+            f"Keeping SRT cues whole requires a maximum scene duration of at least {longest / 1e6:.3f}s.")
+    return {**catalog, "cuts": choices, "whole_cues": True}
+
+
+def _fewest_whole_scenes(catalog):
+    """With a soft minimum, the furthest reachable edge leaves the shortest suffix."""
+    limit = catalog["settings"]["hard_max_us"]
+    end = catalog["duration_us"]
+    position = index = 0
+    chosen = []
+    cuts = catalog["cuts"]
+    while end - position > limit:
+        best = None
+        while index < len(cuts) and cuts[index]["time_us"] <= position + limit:
+            cut = cuts[index]
+            index += 1
+            if min(cut["time_us"] - position, end - cut["time_us"]) >= compiler.MIN_SCENE_PRESENTATION_US:
+                best = cut
+        if best is None:
+            raise contracts.ScenePlanError("COMPILE_INVALID", "No whole-cue grouping fits this maximum.")
+        position = best["time_us"]
+        chosen.append(best["cut_id"])
+    return {"cut_ids": chosen}
+
+
+def _paced_scenes(catalog, target):
+    """Pick the legal boundary nearest each target, folding a short tail into the last scene."""
+    end = catalog["duration_us"]
+    if type(target) is not int or not 100_000 <= target <= end:
+        raise contracts.ScenePlanError("COMPILE_INVALID", "Choose a preferred length within the track.")
+    minimum = compiler.MIN_SCENE_PRESENTATION_US
+    cuts = [c for c in catalog["cuts"] if end - c["time_us"] >= minimum]
+    times = [c["time_us"] for c in cuts]
+    position = 0
+    selected = []
+    while end - position > target * 1.5:
+        first = bisect_left(times, position + minimum)
+        if first == len(times):
+            break
+        desired = position + target
+        right = bisect_left(times, desired, lo=first)
+        nearest = min(range(max(first, right - 1), min(len(times), right + 1)),
+                      key=lambda i: abs(times[i] - desired))
+        position = times[nearest]
+        selected.append(cuts[nearest]["cut_id"])
+    return {"cut_ids": selected}
+
+
 def plan_operation(payload: Dict[str, Any]) -> Dict[str, Any]:
     project = _project(payload)
     with store.planning_guard(project):
         session = _session(project)
         expected_revision = _require_saved_revision(payload, session)
-        settings = _settings(session)
+        narrative = payload.get("narrative_scenes") is True
         guidance = str(payload.get("guidance") or "")
         use_beats = bool(payload.get("use_beats", True))
         source = store.load_planned_source(project)
+        settings = compiler.narrative_settings(source) if narrative else _settings(session)
         source_hash = contracts.source_snapshot_hash(source)
         audio = source.get("audio") if isinstance(source.get("audio"), dict) else {}
         beats = _load_beats(
@@ -400,21 +459,30 @@ def plan_operation(payload: Dict[str, Any]) -> Dict[str, Any]:
         )
         catalog = compiler.build_legal_catalog(source, settings, beats.get("beats_us") or [], use_beats=use_beats)
         notes = store.session_timeline_markers(session)
+        choices = _whole_cue_choices(source, catalog) if narrative or payload.get("whole_cues") is True else catalog
+        if narrative:
+            choices["narrative_scenes"] = True
         prompt = planner_llm.build_planner_prompt(
             source,
-            catalog,
+            choices,
             guidance=guidance,
             timeline_notes=notes,
             beat_metadata=beats,
         )
         context = store.build_session_context(guidance, session)
-        runner_payload = _build_runner_payload(project)
         started = time.time()
         prompt_json_tokens = prompt.get("response_json_tokens")
         exact_json_tokens = int(prompt["required_output_tokens"] if prompt_json_tokens is None else prompt_json_tokens)
-        response = _request_plan(runner_payload, prompt, exact_json_tokens, catalog)
+        paced = narrative and "pacing_target_us" in payload
+        if paced or (not narrative and choices.get("whole_cues") and payload.get("fewest_scenes") is True):
+            selection = _paced_scenes(choices, payload["pacing_target_us"]) if paced else _fewest_whole_scenes(choices)
+            response = {"selection": selection, "runner": {"runner": "whole_cue_grouping"},
+                        "response_sha256": contracts.sha256_canonical(selection)}
+            exact_json_tokens = 0
+        else:
+            response = _request_plan(_build_runner_payload(project), prompt, exact_json_tokens, choices)
         elapsed_ms = max(0, int((time.time() - started) * 1000))
-        selection = response["selection"]
+        selection = compiler.validate_selection(response["selection"], choices)
         runner_info = response.get("runner") if isinstance(response.get("runner"), dict) else {}
         measurement = response.get("measurement") if isinstance(response.get("measurement"), dict) else {}
         measured_json_tokens = measurement.get("response_json_tokens")
@@ -425,7 +493,7 @@ def plan_operation(payload: Dict[str, Any]) -> Dict[str, Any]:
 
         with timing_stems._project_lock(project):
             current_session = _session(project)
-            current_settings = _settings(current_session)
+            current_settings = settings if narrative else _settings(current_session)
             if current_settings != settings:
                 raise contracts.ScenePlanError(
                     "SOURCE_CHANGED_DURING_PLANNING",
@@ -498,6 +566,8 @@ def plan_operation(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "reasoning_reserve_tokens": reasoning_reserve_tokens,
                 "required_output_tokens": total_output_tokens,
             }
+            if narrative:
+                generation["narrative_scenes"] = True
             plan = compiler.compile_plan(
                 current_source,
                 current_settings,

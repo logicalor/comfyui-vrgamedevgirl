@@ -13,6 +13,9 @@ class StoryBuilderTests(unittest.TestCase):
                                 capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_independent_shots(self):
+        self.run_node("shot_plan.mjs")
+
     def test_progress_rules(self):
         self.run_node("story_builder_data.mjs")
 

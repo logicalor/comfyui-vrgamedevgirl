@@ -81,6 +81,7 @@ function parseLocationSceneMapImportText(rawText) {
 }
 
 export function createReferenceLocations({
+  slides,
   activeSegment, allEditableSegments, autoMapLocations, autoSaveSessionQuiet,
   createDetailedLocationDescriptionWithGemma, createFluxReferenceWithZImage, createProgressWindow,
   describeSingleReferenceWithGemma, exportLocations, extractLocations, gemmaRunnerLine,
@@ -720,6 +721,7 @@ Chrome vault corridor: A sealed industrial passage...</pre>
 
   function renderLocations() {
     locationsList.innerHTML = "";
+    slides?.refresh();
     locationsList.style.maxHeight = "none";
     locationsList.style.overflow = "visible";
     if (!refs.locations.length) {
@@ -740,6 +742,7 @@ Chrome vault corridor: A sealed industrial passage...</pre>
       renderAll();
     };
     refs.locations.forEach((location, index) => {
+      if (slides && !slides.selected(index)) return;
       const row = document.createElement("div");
       row.draggable = false;
       row.dataset.locationIndex = String(index);
@@ -849,13 +852,15 @@ Chrome vault corridor: A sealed industrial passage...</pre>
       mainRow.style.cssText = showImages
         ? "display:grid;grid-template-columns:28px 34px minmax(180px,0.9fr) minmax(340px,1.5fr) minmax(230px,1fr) 148px;gap:10px;align-items:center;min-width:970px;"
         : "display:grid;grid-template-columns:28px 34px minmax(200px,.8fr) minmax(420px,1.5fr) 108px;gap:10px;align-items:center;min-width:790px;";
-      mainRow.append(handle, number, nameField, descField);
+      if (!slides) mainRow.append(handle, number);
+      mainRow.append(nameField, descField);
       if (showImages) mainRow.append(imageWrap);
       mainRow.append(buttons);
       const metaRow = document.createElement("div");
       metaRow.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;";
       metaRow.append(used);
       row.append(mainRow, metaRow);
+      slides?.decorate(location, row, mainRow, buttons, name, showImages && imageWrap);
       if (refmodPipeline) {
         row.append(buildRefmodPicker({
           item: location,

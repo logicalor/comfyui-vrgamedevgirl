@@ -4681,6 +4681,33 @@ def approve_timing(payload: Dict[str, Any]) -> Dict[str, Any]:
     if duration is not None:
         _assert_cues_within_audio(assembled, duration)
 
+    # Timing provenance: record the exact mix these cues were approved against. Without it a later reader
+    # cannot tell whether an approval still describes the current audio (the snapshot's own audio hash is
+    # derived from whatever file is loaded at read time, so it can never prove that). This is best-effort
+    # but explicit: an unreadable audio saves the approval with no fingerprint and a visible warning rather
+    # than blocking the workflow, and an approval can never be silently upgraded later.
+    main_audio_path = _active_audio_path(project, payload)
+    main_audio_sha256: Optional[str] = None
+    main_audio_size_bytes: Optional[int] = None
+    provenance_warning = ""
+    if not main_audio_path:
+        provenance_warning = (
+            "This approval records no main-audio fingerprint because no main audio is loaded, so vocal mode "
+            "evidence will treat its cues as unverified. Load the song and approve again to record one."
+        )
+    else:
+        try:
+            main_audio_sha256 = _hash_file(main_audio_path)
+            main_audio_size_bytes = os.path.getsize(main_audio_path)
+        except OSError as exc:
+            main_audio_sha256 = None
+            main_audio_size_bytes = None
+            provenance_warning = (
+                f"This approval records no main-audio fingerprint because the audio could not be read "
+                f"({exc}), so vocal mode evidence will treat its cues as unverified. Restore the audio and "
+                "approve again to record one."
+            )
+
     # The approval binds the exact words it relied on. Build the snapshot from the current word
     # payloads, then re-read them before committing; an approval can never describe words that were
     # already replaced when it was written.
@@ -4748,6 +4775,17 @@ def approve_timing(payload: Dict[str, Any]) -> Dict[str, Any]:
                 f"The words for '{current_stem.get('label') or stem_id}' changed while it was being approved, "
                 "so no approval was saved. Review the stem and approve again."
             )
+    if main_audio_sha256:
+        recheck_path = _active_audio_path(project, payload)
+        try:
+            recheck_hash = _hash_file(recheck_path) if recheck_path else ""
+        except OSError:
+            recheck_hash = ""
+        if recheck_hash != main_audio_sha256:
+            raise ValueError(
+                "The main audio changed while the timing was being approved, so no approval was saved. "
+                "Load the intended song and approve again."
+            )
     manifest = current_manifest
     folder = timing_stems_folder(project, create=True)
     srt_path = os.path.join(folder, APPROVED_SRT_NAME)
@@ -4764,6 +4802,11 @@ def approve_timing(payload: Dict[str, Any]) -> Dict[str, Any]:
         "cue_count": len(assembled),
         "reference_lyrics_hash": reference_hash,
         "main_audio_duration_seconds": round(float(duration), 4) if duration is not None else None,
+        # Provenance, not a guess: the SHA-256 of the mix file this approval was made against. Absent on
+        # approvals written before this field existed, and those stay unverified for ever.
+        "main_audio_sha256": main_audio_sha256,
+        "main_audio_size_bytes": main_audio_size_bytes,
+        "main_audio_basename": os.path.basename(main_audio_path) if main_audio_path else "",
         "approved_at": approved_at,
         "approved_at_ms": approved_at_ms,
         "conflicts": conflicts,
@@ -4819,8 +4862,11 @@ def approve_timing(payload: Dict[str, Any]) -> Dict[str, Any]:
         "cues": assembled,
         "cue_count": len(assembled),
         "conflicts": conflicts,
-        "warnings": validation["warnings"],
+        "warnings": ([*validation["warnings"], provenance_warning] if provenance_warning
+                     else list(validation["warnings"])),
         "main_audio_duration_seconds": approval["main_audio_duration_seconds"],
+        "main_audio_sha256": main_audio_sha256,
+        "main_audio_provenance_warning": provenance_warning,
         "srt_text": srt_text,
         "estimated": True,
         "estimated_note": ESTIMATED_NOTE,

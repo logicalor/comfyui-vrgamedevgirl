@@ -53,6 +53,16 @@ def validate_references(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
         if not isinstance(reference, dict):
             raise ValueError(f"RefMod reference {position} is not an object.")
         name = str(reference.get("name") or "").strip()
+        image_path = str(reference.get("image_path") or "").strip()
+        if image_path:
+            from ..minimax.refpack_media import IMAGE_EXTENSIONS, _existing
+            _existing(image_path, IMAGE_EXTENSIONS, "Reference image")
+            checked.append({"name": name or f"image_{position}", "image_path": image_path,
+                            "strength": 1.0, "kind": "image", "tokens": 0,
+                            "display_name": str(reference.get("display_name") or name),
+                            "category": str(reference.get("category") or ""),
+                            "prompt_label": str(reference.get("label") or "").strip()})
+            continue
         entry = None if reference.get("pack") else find_refmod(name)
         pack = None if entry else find_pack(name)
         if entry is None and pack is None:
@@ -114,7 +124,8 @@ def _loader_node(slots: List[Dict[str, Any]], title: str) -> Dict[str, Any]:
 
 
 def _pack_loader_node(references: List[Dict[str, Any]]) -> Dict[str, Any]:
-    rows = [{"name": item["name"], "members": item.get("members"), "strength": item["strength"]} for item in references]
+    rows = [{"name": item["name"], "members": item.get("members"), "strength": item["strength"],
+             **({"image_path": item["image_path"]} if item.get("image_path") else {})} for item in references]
     return {
         "class_type": "VRGDG_RefPackSceneLoader",
         "inputs": {"references": json.dumps(rows, ensure_ascii=False)},
@@ -141,7 +152,8 @@ def apply_refmod_pipeline(prompt: Dict[str, Any], payload: Dict[str, Any]) -> Di
         prompt.pop(key, None)
     prompt[r2v]["inputs"]["prompt"] = " "
 
-    uses_packs = any("members" in item for item in references)
+    has_images = any("image_path" in item for item in references)
+    uses_packs = has_images or any("members" in item for item in references)
     loaders: List[str] = []
     if uses_packs:
         loader_id = _new_id(prompt, 9301)
@@ -180,6 +192,8 @@ def apply_refmod_pipeline(prompt: Dict[str, Any], payload: Dict[str, Any]) -> Di
     video_vae = prompt[r2v]["inputs"].get("vae")
     if not clip or not video_vae:
         raise ValueError("The MiniMax H3 graph changed: the RefMod pipeline needs a text encoder and the video VAE.")
+    if has_images:
+        prompt[loaders[0]]["inputs"]["vae"] = video_vae
     encode_id = _new_id(prompt, 9330)
     prompt[encode_id] = {
         "class_type": "MiniMaxH3RefModTextEncode",

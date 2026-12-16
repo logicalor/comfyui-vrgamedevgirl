@@ -215,6 +215,18 @@ export function normalizeFluxReferenceBuilder(value = {}) {
     const name = String(raw?.name || "").trim();
     // A card set to RefMod stays a RefMod card while no RefMod is picked yet, so the picker keeps showing.
     const fields = { source: String(item.source || "") === "refmod" ? "refmod" : "image" };
+    if (Array.isArray(item.sheet_views)) {
+      fields.sheet_views = Array.from(item.sheet_views.slice(0, 6), (view, index) => ({
+        ...(view?.key ? { key: String(view.key) } : {}),
+        selected: view?.selected !== false, direction: String(view?.direction || ""),
+        path: index ? String(view?.path || "") : "",
+      }));
+    }
+    if (item.asset_plan && typeof item.asset_plan.overview === "string") {
+      fields.asset_plan = { overview: item.asset_plan.overview, details: { ...item.asset_plan.details } };
+    }
+    if (typeof item.sheet_alias === "string") fields.sheet_alias = item.sheet_alias;
+    if (item.sheet_changed) fields.sheet_changed = true;
     if (raw && name) {
       const strength = Number(raw.strength);
       fields.refmod = {

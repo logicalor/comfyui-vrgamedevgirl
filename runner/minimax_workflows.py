@@ -94,6 +94,7 @@ def _build_minimax_h3_api_prompt(payload):
         cooldown_frames,
         source_start_seconds=source_start,
         source_duration_seconds=source_duration,
+        shot_max_frames=payload.get("shot_max_frames"),
         pad_warmup=(
             audio_mode == "built_in_audio"
             or (_minimax_h3_is_latent_mode(_minimax_h3_latent_continuation_mode(payload)) and scene_number > 1)
@@ -434,6 +435,7 @@ def _build_minimax_h3_2pass_api_prompt(payload):
         source_start_seconds=source_start,
         source_duration_seconds=source_duration,
         # Built-in audio has no source file to run out of, so the warm-up is never cut short at the start.
+        shot_max_frames=payload.get("shot_max_frames"),
         pad_warmup=(
             audio_mode == "built_in_audio"
             or (_minimax_h3_is_latent_mode(_minimax_h3_latent_continuation_mode(payload)) and scene_number > 1)
@@ -1042,6 +1044,7 @@ def _build_minimax_h3_3pass_api_prompt(payload):
         _minimax_h3_cooldown_frames(payload),
         source_start_seconds=source_start,
         source_duration_seconds=source_duration,
+        shot_max_frames=payload.get("shot_max_frames"),
         pad_warmup=(
             audio_mode == "built_in_audio"
             or (_minimax_h3_is_latent_mode(_minimax_h3_latent_continuation_mode(payload)) and scene_number > 1)

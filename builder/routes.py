@@ -16,6 +16,8 @@ from ..post_process.motion_recovery import register_motion_recovery_routes
 from .error_log_routes import register_error_log_routes
 from .scene_plan_routes import register_scene_plan_routes
 from .audio_affect_routes import register_audio_affect_routes
+from .audio_affect_speech_routes import register_vocal_mode_routes
+from .seed_hunt import register_seed_hunt_routes
 
 from .ui_profiles import (
     UiProfileExistsError, delete_ui_profile, get_last_ui_profile_name, list_ui_profiles, load_ui_profile, save_ui_profile,
@@ -80,6 +82,8 @@ def _ensure_music_builder_routes():
     register_error_log_routes(server_instance)
     register_scene_plan_routes(server_instance)
     register_audio_affect_routes(server_instance)
+    register_vocal_mode_routes(server_instance)
+    register_seed_hunt_routes(server_instance)
 
     @server_instance.routes.post("/vrgdg/music_builder/craft_scene_dialogue")
     async def vrgdg_craft_scene_dialogue(request: web.Request) -> web.Response:
@@ -859,11 +863,21 @@ def _ensure_music_builder_routes():
             # Each take keeps its own latent. Bring back the one of the take the predecessor has selected.
             take = {"status": "unchecked"}
             predecessor_video = str(payload.get("predecessor_video_path", "") or "").strip().strip('"')
-            if predecessor_video:
+            folder, slot = project_folder, pred_scene
+            if predecessor_video and "/shot_takes/" in predecessor_video.replace("\\", "/"):
+                from ..minimax.shot_latents import resolve_assembly
+                try:
+                    folder, slot = await asyncio.to_thread(resolve_assembly, project_folder, predecessor_video)
+                except ValueError as exc:
+                    return web.json_response({"ok": True, "predecessor_exists": False, "predecessor_scene": pred_scene,
+                                              "take_status": "no_archive", "reason": str(exc)})
+                take = {"status": "shot_assembly"}
+            elif predecessor_video and not payload.get("status_only"):
                 take = await asyncio.to_thread(latent_takes.activate_for_video, project_folder, pred_scene, predecessor_video)
-            info = await asyncio.to_thread(SceneLatentManager.get_latent_info, project_folder, pred_scene)
+            info = await asyncio.to_thread(SceneLatentManager.get_latent_info, folder, slot)
             return web.json_response({
                 "take_status": take.get("status"),
+                "source_shot": slot if take.get("status") == "shot_assembly" else None,
                 "take_count": take.get("take_count", 0),
                 "ok": True,
                 "scene_number": scene_number,

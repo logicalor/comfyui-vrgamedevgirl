@@ -290,6 +290,7 @@ export function createProjectActions({
     state.miniMaxH3Settings = cloneMiniMaxH3Settings();
     state.autoBuildDraft = null;
     state.wizardBetaDraft = null;
+    state.storyDevelopment = null;
     state.miniMaxH3TwoPassEnabled = false;
     state.miniMaxH3ThreePassEnabled = false;
     state.videoModelMode = "i2v";

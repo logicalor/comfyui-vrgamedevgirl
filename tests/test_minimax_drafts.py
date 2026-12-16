@@ -3,6 +3,8 @@ import copy
 import importlib.util
 import json
 import os
+import subprocess
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -47,6 +49,26 @@ class MiniMaxDraftTests(unittest.TestCase):
                 self.assertNotIn("9308", final["prompt"])
                 self.assertIn("9306" if advanced else "194", final["prompt"])
                 self.assertEqual(final["prompt"]["142"]["inputs"]["images"], original["prompt"]["142"]["inputs"]["images"])
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js required for seed-hunt graph integration')
+    def test_seed_hunt_isolates_real_draft_and_keeps_finalize_graph(self):
+        with tempfile.TemporaryDirectory() as folder:
+            payload = {"project_folder": folder, "scene_number": 1, "timeline_start_seconds": 0, "timeline_end_seconds": 10}
+            draft = drafts._build_minimax_draft(self.result(), payload)
+            module = (ROOT / 'web/music_video_builder/seed_hunt_graph.mjs').as_uri()
+            script = f'''import {{isolateSeedHuntGraph}} from {json.dumps(module)};
+let data = ""; for await (const chunk of process.stdin) data += chunk;
+console.log(JSON.stringify(isolateSeedHuntGraph(JSON.parse(data))));'''
+            run = subprocess.run(['node', '--input-type=module', '-e', script], input=json.dumps(draft['prompt']),
+                                 text=True, capture_output=True, check=True)
+            preview = json.loads(run.stdout)
+            self.assertNotIn('9850', preview)
+            self.assertIn('draft_save', preview)
+            self.assertEqual(preview['draft_save']['inputs']['latent'], ['125', 0])
+            Path(preview['draft_save']['inputs']['checkpoint_path']).touch()
+            final = drafts._build_minimax_finalize({**payload, 'draft_id': draft['draft_id']})
+            self.assertIn('9850', final['prompt'])
+            self.assertEqual(final['prompt']['125']['class_type'], 'VRGDG_MiniMaxH3LoadDraft')
 
     def test_missing_checkpoint_and_changed_scene_are_rejected(self):
         with tempfile.TemporaryDirectory() as folder:

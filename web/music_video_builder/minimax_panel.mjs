@@ -1,6 +1,7 @@
+import { selectedSegmentVideoPath } from "./selection_preview.mjs";
 import { miniMaxPickerLoraName, syncInstalledMiniMaxLoraPicker } from "./minimax_lora_validation.mjs";
 import { postJson } from "./comfy_api.mjs";
-import { applyCompactButtonLabel, normalizeProjectVideoEngine, toast } from "./controls.mjs";
+import { applyCompactButtonLabel, normalizeProjectVideoEngine, normalizeProjectVideoType, toast } from "./controls.mjs";
 import {
   cloneMiniMaxH3Settings,
   DEFAULT_MINIMAX_H3_SETTINGS,
@@ -58,7 +59,7 @@ export function createMiniMaxPanel({
   miniMaxPassButtons, miniMaxPassChooser, miniMaxPrompt, miniMaxPromptCharacterStatus,
   miniMaxPromptReferenceMismatch, miniMaxPromptReferenceSignature, miniMaxPromptRunnerNote, miniMaxRefImageSize, miniMaxReferenceButtons,
   miniMaxReferenceConditioningSettings, miniMaxSageAttention, miniMaxSamplerName, miniMaxSamplerSettings,
-  miniMaxSceneImageUse, miniMaxSceneImageUseField, miniMaxSceneVideoButton, miniMaxScheduler, miniMaxSeed,
+  miniMaxSceneImageUse, miniMaxSceneImageUseField, miniMaxSceneVideoButton, editShotsButton, miniMaxScheduler, miniMaxSeed,
   miniMaxSeedField, miniMaxSettingsScopeNote, miniMaxSpeakerAssignmentList, miniMaxSpeakerAssignmentNote,
   miniMaxStartFrameCharacterInfluence, miniMaxStartFrameCharacterInfluenceField,
   miniMaxStartFrameReferenceNote, miniMaxSteps, miniMaxSubTabs, miniMaxThreePassLoraPicker,
@@ -296,6 +297,8 @@ export function createMiniMaxPanel({
       const resp = await postJson("/vrgdg/music_builder/check_latent_predecessor", {
         project_folder: projectFolder,
         scene_number: slotNumber,
+        status_only: true,
+        predecessor_video_path: selectedSegmentVideoPath(previousAutoChainSourceSegment(segment)),
       }, 5000);
       if (checkId !== miniMaxLatentCheckCounter) return;
       if (resp?.predecessor_exists) {
@@ -303,13 +306,13 @@ export function createMiniMaxPanel({
         // Masked continuation needs the predecessor's tail-padding info to cut its window before any padding.
         const needsRerender = !resp.tail_padding_known;
         const rerenderNote = needsRerender ? " — no tail info, re-render it for an exact seam" : "";
-        miniMaxLatentStatusPill.textContent = `Predecessor Scene ${resp.predecessor_scene} latent ready (${resp.frame_count} frames, ${resp.token_count} tokens)${dirtyNote}${rerenderNote}`;
+        miniMaxLatentStatusPill.textContent = `Predecessor Scene ${resp.predecessor_scene}${resp.source_shot ? " · Shot " + resp.source_shot : ""} latent ready (${resp.frame_count} frames, ${resp.token_count} tokens)${dirtyNote}${rerenderNote}`;
         const warn = resp.dirty || needsRerender;
         miniMaxLatentStatusPill.style.borderColor = warn ? "#b45309" : "#166534";
         miniMaxLatentStatusPill.style.background = warn ? "#451a03" : "#052e16";
         miniMaxLatentStatusPill.style.color = warn ? "#fbbf24" : "#4ade80";
       } else {
-        miniMaxLatentStatusPill.textContent = `Scene ${resp.predecessor_scene} latent missing — render Scene ${resp.predecessor_scene} first`;
+        miniMaxLatentStatusPill.textContent = resp.reason || `Scene ${resp.predecessor_scene} latent missing — render Scene ${resp.predecessor_scene} first`;
         miniMaxLatentStatusPill.style.borderColor = "#991b1b";
         miniMaxLatentStatusPill.style.background = "#450a0a";
         miniMaxLatentStatusPill.style.color = "#f87171";
@@ -993,6 +996,7 @@ export function createMiniMaxPanel({
       row.useAudio.input.checked = Boolean(item.use_audio);
     });
     miniMaxSceneVideoButton.disabled = !miniMaxProject || !segment;
+    if (editShotsButton) editShotsButton.hidden = !miniMaxProject || normalizeProjectVideoType(state.videoType) !== "story";
     syncMiniMaxReferenceButtons();
     renderMiniMaxSpeakerAssignmentPanel();
     syncTimelineTrimModeButton();

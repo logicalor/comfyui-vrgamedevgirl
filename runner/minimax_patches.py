@@ -208,7 +208,11 @@ def _minimax_h3_masked_latent_plan(payload):
     scene_number = _int_payload(payload, "scene_number", 1, 1, 999999)
     if scene_number <= 1 or not project_text or not os.path.isdir(project_text):
         return None
-    info = SceneLatentManager.get_latent_info(os.path.abspath(project_text), scene_number - 1)
+    folder, slot = os.path.abspath(project_text), scene_number - 1
+    if payload.get("shot_assembly_path") or payload.get("shot_predecessor_path"):
+        from ..minimax.shot_latents import resolve_shot_source
+        folder, slot = resolve_shot_source(folder, payload)
+    info = SceneLatentManager.get_latent_info(folder, slot)
     if not info.get("exists") or int(info.get("token_count") or 0) <= 0:
         return None
     try:
@@ -303,6 +307,9 @@ def _patch_minimax_h3_latent_continuation_masked(prompt, payload):
         }
 
     pred_scene = scene_number - 1
+    if payload.get("shot_assembly_path") or payload.get("shot_predecessor_path"):
+        from ..minimax.shot_latents import resolve_shot_source
+        project_folder, pred_scene = resolve_shot_source(project_folder, payload)
     if not SceneLatentManager.latent_exists(project_folder, pred_scene):
         raise FileNotFoundError(
             f"Latent Continuation Masked for Scene {scene_number:03d} requires Scene {pred_scene:03d} latent, "
@@ -429,7 +436,7 @@ def _patch_minimax_h3_latent_continuation_masked(prompt, payload):
     return {
         "enabled": True,
         "mode": _MMH3_LATENT_MASKED_MODE,
-        "predecessor_scene": pred_scene,
+        "predecessor_scene": scene_number - 1,
         "context_frames": plan["context_frames"],
         "warmup_frames": _minimax_h3_effective_warmup_frames(payload),
         "load_node_id": load_id,

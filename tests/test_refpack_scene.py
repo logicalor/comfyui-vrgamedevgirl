@@ -33,6 +33,17 @@ def labelled_for(case):
 
 
 class PackSceneTests(unittest.TestCase):
+    def test_alias_offsets_and_control_tags(self):
+        hero = copy.deepcopy(CASES[0]["subjects"][0])
+        face = next(p for p in hero["refmod"]["pack"]["parts"] if p["id"] == "face")
+        hero["refmod"]["pack"]["parts"] = [
+            {**face, "alias": "Hero", "count": 4},
+            {**face, "alias": "Smile", "id": "teeth", "count": 1}]
+        items = scene.assign_labels(scene.compose_items([hero], [], None, [hero]))
+        prompt = "<Hero> <smile> <d>Hi</d> <Audio 1> <cutoff>"
+        resolved = scene.attach_refmod_labels(prompt, items)
+        self.assertTrue(resolved.startswith("<Picture 1> <Picture 5> <d>Hi</d> <Audio 1> <cutoff>"))
+
     def test_shared_cases(self):
         for case in CASES:
             with self.subTest(case["name"]):

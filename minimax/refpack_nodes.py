@@ -36,7 +36,8 @@ def _reference_rows(references: str) -> List[Dict[str, Any]]:
         strength = float(row.get("strength", 1.0))
         if not 0.0 <= strength <= 1.0:
             raise ValueError(f"[VRGDG RefPack] Reference {position} strength must be between 0 and 1.")
-        checked.append({"name": str(row["name"]).strip(), "members": members, "strength": strength})
+        checked.append({"name": str(row["name"]).strip(), "members": members, "strength": strength,
+                        "image_path": str(row.get("image_path") or "").strip()})
     return checked
 
 
@@ -61,7 +62,7 @@ class VRGDG_RefPackSceneLoader:
         return {"required": {"references": ("STRING", {
             "multiline": True, "default": "[]",
             "tooltip": 'JSON list: {"name": RefMod or pack, "members": [pack member numbers] or null, "strength": 0..1}.',
-        })}}
+        })}, "optional": {"vae": ("VAE",)}}
 
     RETURN_TYPES = ("H3_REF_MODS", "H3_REF_MODS", "STRING")
     RETURN_NAMES = ("mods", "audio_mods", "report")
@@ -73,23 +74,31 @@ class VRGDG_RefPackSceneLoader:
     )
 
     @classmethod
-    def IS_CHANGED(cls, references):
+    def IS_CHANGED(cls, references, vae=None):
         try:
             stamps = []
             for row in _reference_rows(references):
-                state = os.stat(_find_refmod_file(row["name"]))
+                state = os.stat(row["image_path"] or _find_refmod_file(row["name"]))
                 stamps.append((row["name"], state.st_size, state.st_mtime_ns))
             return json.dumps(stamps)
         except (ValueError, OSError):
             return float("nan")
 
-    def load(self, references):
+    def load(self, references, vae=None):
         core, bundle = _mod_module()
         visual: List[Any] = []
         audio: List[Any] = []
         report: List[str] = []
         for row in _reference_rows(references):
             if row["strength"] <= 0:
+                continue
+            if row["image_path"]:
+                from .refpack_media import MediaEncoder
+                if vae is None:
+                    raise ValueError("Mixed RefPack images need the MiniMax video VAE.")
+                mod = MediaEncoder().scene_image(row["image_path"], row["name"], vae)
+                visual.append((mod, row["strength"]))
+                report.append(f"{row['name']}: image @ {row['strength']:.2f}")
                 continue
             path = _find_refmod_file(row["name"])[: -len(".safetensors")]
             meta = metadata_from_header(_read_safetensors_header(path + ".safetensors"), BUNDLE_META_KEY) or {}

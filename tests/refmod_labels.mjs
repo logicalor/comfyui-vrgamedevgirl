@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { applySceneItemUsers, assignLabels, attachRefmodLabels, clipSceneEnd, motionLengthWarnings, enforceCastLabels, isIdentityCard, composeRefmodItems, clothingChoices, referencePayload, sceneSubjectCards, tokenReport, tokenStatusText, totalTokens } from '../web/music_video_builder/refmod_labels.mjs';
+import { resolveShotReferences, applySceneItemUsers, assignLabels, attachRefmodLabels, clipSceneEnd, motionLengthWarnings, enforceCastLabels, isIdentityCard, composeRefmodItems, clothingChoices, referencePayload, sceneSubjectCards, tokenReport, tokenStatusText, totalTokens } from '../web/music_video_builder/refmod_labels.mjs';
 
 const cases = JSON.parse(readFileSync(new URL('./refmod_scene_cases.json', import.meta.url), 'utf8'));
 
@@ -223,4 +223,42 @@ test('a scene that is not as long as its dance is mentioned, and can be matched 
     assert.ok(Math.ceil((end - start) * 24 - 1e-6) <= frames, `${start}: ${end}`);
     assert.ok(end - start > (frames - 0.05) / 24, `${start}: ${end}`);
   }
+});
+
+test('mixed image location follows all four character views in a saved standard shot', () => {
+  const hero = { id: 'hero', source: 'refmod', name: 'Hero', image: { path: 'unused.png' },
+    refmod: { name: 'packs/character/Hero', kind: 'pack', pack: { type: 'character',
+      parts: [{ id: 'face', role: 'identity', kind: 'image', count: 4 }] } } };
+  const hall = { id: 'hall', name: 'Hall', source: 'image', image: { path: '/project/hall.png' } };
+  const items = assignLabels(composeRefmodItems([hero], [], hall, [hero]), false, true);
+  const payload = referencePayload(items);
+  assert.equal(payload.length, 2);
+  assert.equal(payload[0].image_path, undefined);
+  assert.equal(payload[1].image_path, hall.image.path);
+  assert.equal(payload[1].label, '<Picture 5>');
+  const prompt = attachRefmodLabels('[Shot 1] <Subject 1> in the environment from <Picture 2>.', items);
+  assert.match(prompt, /<Picture 1> \(Hero\) in the environment from <Picture 5>/);
+  assert.equal(attachRefmodLabels(prompt, items), prompt);
+});
+
+test('shot aliases select individual parts, remap later slots and preserve H3 audio and control tags', () => {
+  const hero = { id: 'hero', name: 'Hero', source: 'refmod', refmod: { name: 'packs/character/Hero',
+    pack: { type: 'character', parts: [
+      { id: 'face', role: 'identity', kind: 'image', alias: 'Hero', count: 4, tokens: 1200 },
+      { id: 'detail', role: 'identity', kind: 'image', alias: 'Smile', count: 1, tokens: 250 },
+      { id: 'coat', role: 'outfit', kind: 'image', alias: 'Coat', count: 1, tokens: 300 },
+      { id: 'voice', role: 'voice', kind: 'audio', alias: 'Speech', count: 1, tokens: 500 },
+    ] } } };
+  const hall = { id: 'hall', name: 'Hall', source: 'image', image: { path: 'hall.png' } };
+  const items = assignLabels(composeRefmodItems([hero], [], hall, [hero]), false, true);
+  assert.match(attachRefmodLabels('<Smile>', items), /^<Picture 5>/);
+  const text = '<smile> in <picture 7> <d>Hello</d> <Audio 1> <Speech> <scenetrans> <cutoff>';
+  const resolved = resolveShotReferences(text, items, true);
+  assert.equal(resolved.prompt, '<Picture 1> in <Picture 2> <d>Hello</d> <Audio 1> <Audio 2> <scenetrans> <cutoff>');
+  assert.deepEqual(referencePayload(resolved.items).map(item => item.parts || item.image_path), [['detail'], 'hall.png', ['voice']]);
+  assert.equal(totalTokens(resolved.items), 750);
+  assert.equal(resolveShotReferences('<Hero>', items).items.length, 4);
+  assert.throws(() => resolveShotReferences('<Typo>', items, true), /Unmapped/);
+  assert.throws(() => resolveShotReferences('<Audio 1>', items, true), /Mention/);
+  assert.throws(() => resolveShotReferences('<Hero>', [...items, items[0]], true), /Duplicate/);
 });

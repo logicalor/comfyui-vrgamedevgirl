@@ -206,6 +206,8 @@ export function createMiniMaxReferences({
   // The scene's RefMods in render order, labelled the way Text Encode with RefMods will number them. Items with
   // strength 0 are left out. Twin of refmod_items_for_scene in minimax/refmod_scene.py.
   function miniMaxRefmodItemsForSegment(segment) {
+    // Only the transient shot segment has this override. Its labels are already compacted.
+    if (segment?.shotReferenceItems) return segment.shotReferenceItems;
     const refs = normalizeFluxReferenceBuilder(state.fluxReferenceBuilder);
     const subjectCards = sceneSubjectCards(segment, referenceBuilderSubjectItemsForSegment(refs, segment));
     const locationId = String(sceneReferenceMapValue(refs.scene_map, segment) || "").trim();
@@ -214,7 +216,9 @@ export function createMiniMaxReferences({
     // clothing choice (segment.refmod_clothing_override) no longer has a control, so it is not applied.
     // The scene's own "worn / used by" choice (Story Builder Scenes tab) replaces a card's "Worn by" link.
     // A pack card sends the parts the scene (or else the card) switched on.
-    const composed = composeRefmodItems(subjectCards, [], location, refs.subjects || [], {}, segment?.scene_pack_parts);
+    const extras = segment?.no_character_present ? [] : logicalExtraSubjectsForScene(refs, segment)
+      .map(({ extra }) => extra).filter(extra => extra.send_to_minimax && hasReferenceImage(extra.image || {}));
+    const composed = composeRefmodItems(subjectCards, extras, location, refs.subjects || [], {}, segment?.scene_pack_parts);
     const items = applySceneItemUsers(composed, segment?.scene_item_users);
     // The scene audio is <Audio 1> in the render, so a pack's voice parts are numbered after it.
     const sceneAudio = miniMaxH3SettingsForSegment?.(segment)?.audio_mode !== "built_in_audio";
@@ -246,7 +250,7 @@ export function createMiniMaxReferences({
         description: item.description,
         reference_image_type: item.count > 1 ? "multi_view" : "single",
         refmod: item,
-        image: { path: `refmod://${mod}`, data: "", name: item.mod_name },
+        image: { path: item.image_path || `refmod://${mod}`, data: "", name: item.mod_name },
       };
     });
   }

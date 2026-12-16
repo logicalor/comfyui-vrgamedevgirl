@@ -33,6 +33,7 @@ import { normalizeFluxReferenceBuilder } from "./reference_data.mjs";
 import { packBlock, subjectLabelsLine, wardrobeBlock } from "./reference_prompting.mjs";
 import { attachRefmodLabels, enforceCastLabels } from "./refmod_labels.mjs";
 import { mediaPathKey } from "./timeline_state.mjs";
+import { hasTimedVocalCues, timedCueStartsInShot, timedVocalShot } from "./timed_vocal_shots.mjs";
 
 export function miniMaxDialogueAssignmentsForSegment(segment) {
   return normalizeMiniMaxSpeakerAssignments(
@@ -404,8 +405,8 @@ export const MINIMAX_H3_CRAFT_ACTING = "PERFORMANCE CRAFT — MANDATORY: Give ev
   + "stylized, animated or high-energy scenes use big, exaggerated expressions; realistic or quiet scenes use small, precise ones. "
   + "Write each emotion as a visible action instead of a feeling word or a face colour: anger is a jabbed finger, gritted teeth or brows slammed down, never a red, flushed or pale face. "
   + "Faces stay dry, with no tears, crying, wet eyes, glistening skin or sweat.";
-export const MINIMAX_H3_CRAFT_SILENT = "SILENT PEOPLE: Name every visible person who is not singing or speaking at that moment and state that their lips stay pressed together, "
-  + "while their eyes, brows, cheeks and closed-mouth expressions remain active. Silence restricts vocals, not facial acting. For example '<Subject 2> remains silent, her brows pinching before one brow arches toward the singer.' Give each visible supporting person a different reaction suited to the scene and requested facial intensity, without adding speech, singing or audible laughter.";
+export const MINIMAX_H3_CRAFT_SILENT = "SILENT PEOPLE: Keep unassigned supporting people silent. Show listening through gaze and posture, "
+  + "with expressive eyes and brows. For assigned performers, leave the mouth free to follow the audio throughout each phrase. Avoid held mouth poses even when describing pauses. For example '<Subject 2> remains silent, her brows pinching before one brow arches toward the singer.' Give each visible supporting person a different reaction suited to the scene and requested facial intensity, without adding speech, singing or audible laughter.";
 export const MINIMAX_H3_CRAFT_FRAMING = "FACES WHILE SINGING OR SPEAKING: Unless a per-shot framing above says otherwise, frame a person who is singing or speaking "
   + "from a medium shot to a close-up, with the camera near their eye level, so the face stays large in frame; keep wide and full-body framing for moments without vocals.";
 export const MINIMAX_H3_CRAFT_CLEAR_FACE = "Keep hands, drinks, food, hair and kisses away from a singing or speaking person's face while words are heard, "
@@ -1384,8 +1385,9 @@ export function createMiniMaxPrompt({
       }
       if (lyricText && performerLabelSet.size) {
         if (!performerLabelSet.has(item.label)) return "does NOT sing, speak, or lip sync; acts and reacts silently with a relaxed closed mouth";
+        if (!nativeAudio && performanceMode === "speaking") return "SPEAKS the assigned words in sync with <Audio 1>. Keep the face clearly visible through the last syllable of each spoken line";
         return cueMapMode
-          ? "SINGS and lip-syncs only its assigned cue lines from the Performer / vocal cue map, with a relaxed closed mouth at every other moment"
+          ? "SINGS and lip-syncs only its assigned cue lines from the Performer / vocal cue map. Keep the face clearly visible through the last syllable"
           : nativeAudio
             ? "SINGS and lip-syncs the exact lyric line with visible mouth, lip, and jaw movement"
             // Supplied audio drives the mouth, so the prose describes the face and body (SUPPLIED-AUDIO SINGING below).
@@ -1476,6 +1478,7 @@ export function createMiniMaxPrompt({
       parts.push("Vocal performance: visual-only / no lip sync. Use lyric only as hidden mood/story context.");
     } else if (lyricText && performanceMode === "speaking") {
       parts.push("Vocal performance: speaking with exact dialogue lip sync. Use the stable visible subject label, and place every spoken cue inside <d>[English] exact words with final punctuation.</d>. Mention the visible speaking action naturally in the shot descriptions.");
+      parts.push("SPEAKING-SHOT COVERAGE: During each timed spoken cue, clearly frame the assigned speaker's unobscured mouth and face; when compatible with the requested framing and continuity, prefer a close or medium close three-quarter view over a strict profile. Keep lighting on the face readable. If the head or camera is steady, describe that stability specifically: the lips and jaw still move naturally with the spoken audio. Do not describe the face, mouth or profile as motionless during speech. Between cues, show listening through gaze and posture. Avoid specifying a held mouth position. Preserve the inherited eyeline at a cut and explicitly describe any subsequent change in gaze.");
       add(parts, "Exact dialogue order", labelize(miniMaxDialogueOrderText(segment)) || `The assigned speaker says exactly: "${lyricText}"`);
       add(parts, "Timed native dialogue cue map", miniMaxBuiltInDialogueCueMapText(segment), 1800);
     } else if (lyricText && cueShotContract) {
@@ -1908,11 +1911,26 @@ export function createMiniMaxPrompt({
   function miniMaxH3OfficialShotBodyFromDescriptions(segment, descriptions = [], mode = miniMaxH3ModeForSegment(segment)) {
     const cutPlan = miniMaxH3CutPlanForSegment(segment);
     const shotPlan = miniMaxH3OfficialShotPlan(cutPlan);
+    const cues = normalizeLyricCueMapForSegment(segment, undefined, { preserveBlank: true, forPerformance: true });
+    const performance = normalizeVideoType(segment?.performance_mode || state.videoType);
+    const useTimedCues = !omitLyricsForSegment(segment) && !segmentUsesNoLipSyncPerformance(segment)
+      && !segment?.no_character_present && ["singing", "speaking"].includes(performance)
+      && miniMaxH3SettingsForSegment(segment).audio_mode === "input_audio" && hasTimedVocalCues(cues);
+    const performers = useTimedCues ? selectedPerformerSubjectsForSegment(segment) : [];
+    const labels = useTimedCues ? miniMaxH3SubjectLabelMapForSegment(segment, mode) : null;
+    const performerForCue = (cue) => {
+      const person = performers.find((item) => String(item.id) === String(cue.singer_id))
+        || performers.find((item) => String(item.name || "").toLowerCase() === String(cue.singer_name || "").toLowerCase())
+        || performers[0];
+      return person ? miniMaxH3PerformerLabel(person, labels) : "The assigned performer";
+    };
     if (descriptions.length !== shotPlan.length) {
       throw new Error(`Cannot assemble MiniMax shots: expected ${shotPlan.length} description${shotPlan.length === 1 ? "" : "s"}, got ${descriptions.length}.`);
     }
     let body = shotPlan.map((shot, index) => {
-      let description = omitLyricsForSegment(segment)
+      let description = useTimedCues
+        ? timedVocalShot(descriptions[index], cues, Number(shot.time), Number(shotPlan[index + 1]?.time ?? cutPlan.exact_duration_seconds), performerForCue, performance, value => miniMaxH3CapitalizeCueText(miniMaxH3PunctuatedCueText(value)))
+        : omitLyricsForSegment(segment)
         ? lyricFreeShot(segment, descriptions[index], index, mode)
         : miniMaxH3EnsureQuotedLyricInShot(segment, enforceMiniMaxH3CueOnShotDescription(segment, descriptions[index], index), index, shotPlan.length, mode);
       if ((segment?.performance_mode || state.videoType) === "singing" && miniMaxH3SettingsForSegment(segment).audio_mode !== "built_in_audio") {
@@ -2221,9 +2239,9 @@ export function createMiniMaxPrompt({
   // continuous-cuts scene. The look is left out where the Storyboard does not use a video style (an image sets it).
   function miniMaxH3DetailedOpening(segment) {
     const continuity = miniMaxH3CutPlanForSegment(segment)?.continuous ? ` ${MINIMAX_H3_CONTINUOUS_CUTS_OPENING}` : "";
+    // Text-to-video still uses the older exact-verbiage writer; only Reference-to-Video has been migrated.
     const { guidance } = miniMaxH3VideoStyleParts(segment);
-    const look = guidance && ["text_to_video", "reference_to_video"].includes(normalizeMiniMaxH3Mode(miniMaxH3ModeForSegment(segment)))
-      ? `: ${guidance}` : ".";
+    const look = guidance && normalizeMiniMaxH3Mode(miniMaxH3ModeForSegment(segment)) === "text_to_video" ? `: ${guidance}` : ".";
     const style = `${miniMaxH3OpeningStyle(segment).trim()} music-video`
       .replace(/\bmusic[ -]video(?:\s+music[ -]video)+$/i, "music-video");
     return `detailed_description:\nThe target video is in a ${style} style${look}${continuity}\n\n`;
@@ -2266,6 +2284,60 @@ export function createMiniMaxPrompt({
     ].filter(Boolean).join("\n\n").trim();
   }
 
+  // Deliberately bypass multi-shot choreography for a single recorded voice.
+  // Use the audio for phrase endings rather than asking H3 to stop on a word estimate.
+  function miniMaxH3LipSyncCloseUp(segment) {
+    const mode = miniMaxH3ModeForSegment(segment);
+    const performance = normalizeVideoType(segment?.performance_mode || state.videoType);
+    if (mode !== "reference_to_video" || miniMaxH3SettingsForSegment(segment).audio_mode !== "input_audio"
+        || isRefmodPipelineActive() || miniMaxH3FrameContinuityPromptEnabled(segment)) {
+      throw new Error("Lip-sync close-ups require Reference to Video with Input Audio, image references and no automatic continuity prompt.");
+    }
+    if (segment.no_character_present || segmentUsesNoLipSyncPerformance(segment) || omitLyricsForSegment(segment)
+        || !["speaking", "singing"].includes(performance)) {
+      throw new Error("Choose speaking or singing with visible performance and lyric text enabled.");
+    }
+    const refs = miniMaxOrderedImageReferenceItemsForSegment(segment, mode);
+    const subjects = refs.filter(item => item.kind === "subject" && ["", "character", "creature"].includes(item.reference_type || ""));
+    const location = refs.findIndex(item => item.kind === "location");
+    if (subjects.length !== 1 || refs.length !== 1 + Number(location >= 0) || segment.minimax_h3_video_references?.length) {
+      throw new Error("Map one character image and optionally one location image for a solo close-up.");
+    }
+    const cues = normalizeLyricCueMapForSegment(segment, undefined, { preserveBlank: true, forPerformance: true })
+      .filter(cue => cue.type !== "instrumental");
+    const duration = segment.end - segment.start;
+    if (!Number.isFinite(duration) || duration <= 0) throw new Error("Select a scene with a valid duration.");
+    const subject = subjects[0];
+    const id = String(subject.source_id || subject.key || "").replace(/^subject:/, "");
+    const name = String(subject.label || subject.name || "").toLowerCase();
+    const actor = `<Subject ${refs.indexOf(subject) + 1}> (S1)`;
+    const speaking = performance === "speaking";
+    let previousEnd = 0;
+    const lines = cues.map(cue => {
+      const start = cue.vocal_start ?? cue.start;
+      const end = cue.vocal_end ?? cue.end;
+      if (!cue.text || !Number.isFinite(start) || !Number.isFinite(end) || start < previousEnd || end <= start || end > duration + 0.001) {
+        throw new Error("Review the cue map. Each line needs words and non-overlapping timing inside this scene.");
+      }
+      if (cue.singer_id ? String(cue.singer_id) !== id : cue.singer_name && cue.singer_name.toLowerCase() !== name) {
+        throw new Error("All vocal cues must belong to the mapped character.");
+      }
+      const pause = previousEnd > 0 && start - previousEnd >= 1 ? "A listening pause follows, eyes fixed on the viewer. " : "";
+      previousEnd = end;
+      const words = miniMaxH3CapitalizeCueText(miniMaxH3PunctuatedCueText(cue.text));
+      return `${pause}At ${miniMaxH3Timecode(start)}, ${actor} ${speaking ? "speaks" : "sings"} <d>[English] ${words}</d> in precise sync with the voice in <Audio 1>. The lips and jaw clearly articulate each syllable.`;
+    });
+    if (!lines.length) throw new Error("Time the vocal cues before creating a close-up.");
+    const setting = location >= 0 ? ` in the environment from <Picture ${location + 1}>` : "";
+    const prompt = [
+      `detailed_description:\nA cinematic ${miniMaxH3OpeningStyle(segment)} music video.`,
+      `[Shot 1] One continuous eye-level close-up of ${actor} performing the ${speaking ? "spoken" : "sung"} lead vocal of <Audio 1>${setting}. Soft light reveals the face clearly. The camera holds steady. The performer looks directly into the lens.`,
+      ...lines,
+      "The face stays fully visible through the final syllable.",
+    ].join("\n\n");
+    return assertValidMiniMaxH3FinalPrompt(prompt, segment, mode);
+  }
+
   function assertValidMiniMaxH3FinalPrompt(prompt, segment, mode = miniMaxH3ModeForSegment(segment), options = {}) {
     const text = String(prompt || "").trim();
     const normalizedMode = normalizeMiniMaxH3Mode(mode);
@@ -2297,7 +2369,39 @@ export function createMiniMaxPrompt({
       error.promptLimit = 7000;
       throw error;
     }
-    if (!omitLyricsForSegment(segment) && isMiniMaxSingerAssignmentMode(segment) && String(segment?.lyric_performance_mode || "together") === "cue_map") {
+    const validationCues = normalizeLyricCueMapForSegment(segment, undefined, { preserveBlank: true, forPerformance: true });
+    const timedValidation = !omitLyricsForSegment(segment) && !segmentUsesNoLipSyncPerformance(segment)
+      && !segment?.no_character_present && ["singing", "speaking"].includes(normalizeVideoType(segment?.performance_mode || state.videoType))
+      && miniMaxH3SettingsForSegment(segment).audio_mode === "input_audio" && hasTimedVocalCues(validationCues);
+    if (timedValidation) {
+      const cutPlan = miniMaxH3CutPlanForSegment(segment);
+      // A saved single take can override the scene's multi-shot defaults.
+      // Validate every cue against the actual shot, including later phrases.
+      const plan = /\[Shot 1\]/.test(text) && (text.match(/\[Shot\s+\d+\]/g) || []).length === 1
+        ? [{ time: 0 }] : miniMaxH3OfficialShotPlan(cutPlan);
+      const creativeHeader = ["text_to_video", "image_to_video"].includes(normalizedMode)
+        ? "integrated_multimodal_description:" : "detailed_description:";
+      const creativeStart = text.indexOf(creativeHeader);
+      const soundscapeStart = text.indexOf("overall_soundscape:", creativeStart);
+      const creative = creativeStart >= 0
+        ? text.slice(creativeStart + creativeHeader.length, soundscapeStart > creativeStart ? soundscapeStart : undefined) : "";
+      const normalizeTag = value => String(value || "")
+        .replace(/<d>\s*\[[^\]]+\]/gi, "<d>[English]")
+        .replace(/<(?!\/?d>)[^>]*>/gi, "").replace(/\s+/g, " ").trim().toLocaleLowerCase();
+      for (let index = 0; index < plan.length; index += 1) {
+        const shotLabel = `[Shot ${index + 1}]`;
+        const shotStart = creative.indexOf(shotLabel);
+        const next = creative.indexOf(`[Shot ${index + 2}]`, shotStart + shotLabel.length);
+        const shotText = shotStart < 0 ? "" : creative.slice(shotStart, next >= 0 ? next : undefined);
+        const actual = shotText.match(/<d>[\s\S]*?<\/d>/gi) || [];
+        const expected = timedCueStartsInShot(validationCues, Number(plan[index].time), Number(plan[index + 1]?.time ?? cutPlan.exact_duration_seconds))
+          .map(cue => `<d>[English] ${miniMaxH3CapitalizeCueText(miniMaxH3PunctuatedCueText(cue.text))}</d>`);
+        if (shotStart < 0 || actual.length !== expected.length || expected.some((tag, i) => normalizeTag(tag) !== normalizeTag(actual[i]))) {
+          throw new Error(`${shotLabel} timed lyric cue mismatch: expected ${expected.join(", ") || "no lyric cues"}; found ${actual.join(", ") || "none"}.`);
+        }
+      }
+    }
+    if (!timedValidation && !omitLyricsForSegment(segment) && isMiniMaxSingerAssignmentMode(segment) && String(segment?.lyric_performance_mode || "together") === "cue_map") {
       const cueMap = normalizeLyricCueMapForSegment(segment, undefined, { preserveBlank: true });
       const creativeHeader = ["text_to_video", "image_to_video"].includes(normalizedMode)
         ? "integrated_multimodal_description:"
@@ -3012,7 +3116,7 @@ export function createMiniMaxPrompt({
   }
 
   return {
-    applyMiniMaxH3NativeVoiceBlock, assembleMiniMaxH3PromptFromCreative, assertValidMiniMaxH3FinalPrompt,
+    applyMiniMaxH3NativeVoiceBlock, assembleMiniMaxH3PromptFromCreative, assertValidMiniMaxH3FinalPrompt, miniMaxH3LipSyncCloseUp,
     ensureAutoTimedSingerCuesBeforePrompt, miniMaxH3CreativePromptContextForSegment,
     miniMaxH3ImageReferencePromptItems, miniMaxH3PromptCharacterBudget, miniMaxH3PromptVisionImages,
     miniMaxH3PromptVisionImagesForRunner, miniMaxPromptReferenceMismatch, miniMaxPromptReferenceSignature,

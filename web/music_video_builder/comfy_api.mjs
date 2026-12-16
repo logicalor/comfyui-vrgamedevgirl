@@ -478,6 +478,17 @@ async function getComfyQueueStatus() {
   return queueListsFromStatus(data);
 }
 
+// Allow a clean model load between sheet views without interrupting queued work.
+export async function unloadIdleSheetModels() {
+  const { running, pending } = await getComfyQueueStatus();
+  if (running.length || pending.length) return false;
+  const response = await api.fetchApi("/free", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ unload_models: true, free_memory: true }),
+  });
+  return response.ok;
+}
+
 async function waitForComfyQueueIdle(onStatus, options = {}) {
   const timeoutMs = Number(options.timeoutMs || 10 * 60 * 1000);
   const started = Date.now();

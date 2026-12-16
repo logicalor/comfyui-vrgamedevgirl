@@ -1,0 +1,18 @@
+{
+  "provider_id": "smad",
+  "provider_version": "1.0",
+  "dimensional_scope": "static-model-estimate",
+  "labels": [
+    "speech_noise",
+    "speech_music",
+    "singing_music",
+    "none"
+  ],
+  "label_meanings": {
+    "speech_noise": "spoken voice over non-music background (noise, ambience, silence)",
+    "speech_music": "spoken voice over a music bed",
+    "singing_music": "sung voice (lyrics) over music",
+    "none": "no human voice: instrumental music, noise, or silence"
+  },
+  "notes": "Copy to smad.taxonomy.json and hash it in the manifest. The label ORDER is the model's logit order and is pinned by the adapter; renaming or reordering labels here makes the analysis refuse rather than guess."
+}

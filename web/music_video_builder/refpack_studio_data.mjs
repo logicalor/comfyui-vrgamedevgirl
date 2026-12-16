@@ -187,7 +187,7 @@ export function formFromPack(entry) {
     name: text(entry.name).split("/").pop(), type: entry.pack_type, description: text(entry.description),
     prompt_notes: text(entry.prompt_notes), quality: "balanced", overwrite: true,
     parts: (entry.parts || []).map((part) => ({
-      id: part.id, role: part.role, label: part.label, description: part.description || "", default: part.default !== false,
+      id: part.id, role: part.role, alias: text(part.alias), label: part.label, description: part.description || "", default: part.default !== false,
       sources: [{ pack: entry.name, part: part.id }], ...(part.role === "motion" ? { pose: true } : {}),
     })),
   };
@@ -218,9 +218,17 @@ export function formFromCards(card, cards = []) {
 // The groups of a BExplains pack or bundle as parts of a form. Parts the form still has empty are replaced.
 export function addBExplainsParts(form, file) {
   form.parts = form.parts.filter((part) => part.sources.length);
+  if (!form.parts.length && !form.name && form.type === "character" && file?.groups?.length) {
+    const role = file.groups[0].role;
+    if (role !== mainRoleOf(form.type)) form.type = PACK_TYPES.find(type => type.role === role)?.value || form.type;
+  }
   for (const group of file?.groups || []) {
+    const role = group.role === "identity" && !group.alias && group.kind === "image" &&
+      !form.parts.length && file.groups.length === 1 && mediaFor(mainRoleOf(form.type)).includes("image")
+      ? mainRoleOf(form.type) : group.role;
     form.parts.push({
-      ...newPart(group.role, form.parts, mainRoleOf(form.type)), label: text(group.name) || newPart(group.role).label,
+      ...newPart(role, form.parts, mainRoleOf(form.type)), label: text(group.name) || newPart(group.role).label,
+      alias: text(group.alias), sourceKind: group.kind,
       sources: [{ bexplains: file.file, group: group.index, name: `${file.file} · ${group.name}` }],
     });
   }
@@ -324,7 +332,16 @@ export function formProblems(form) {
   if (form.parts.length && !form.parts.some((part) => part.role === main)) {
     problems.push(`A ${form.type} pack needs a ${roleOf(main).label.toLowerCase()} part.`);
   }
+  const aliases = new Set();
   for (const part of form.parts) {
+    const alias = text(part.alias).toLowerCase();
+    if (alias) {
+      if (/[<>\r\n]/.test(alias) || /^(?:\/?d|scenetrans|cutoff|(?:subject|character|item|picture|video|audio|motion|outfit|location|style)\s+(?:\d+|n))$/.test(alias)) {
+        problems.push("Choose an alias without brackets or reserved H3 tags.");
+      }
+      if (aliases.has(alias)) problems.push("Duplicate alias: " + part.alias);
+      aliases.add(alias);
+    }
     const name = part.label || roleOf(part.role).label;
     if (!part.sources.length) problems.push(`Add something to the part "${name}".`);
     else if (part.sources.some((source) => source.status === "uploading")) problems.push(`Wait for the files of "${name}" to upload.`);
@@ -361,6 +378,7 @@ export function requestFromForm(form, cropOf = (source) => source.crop || null) 
     name: text(form.name), type: form.type, description: text(form.description), prompt_notes: text(form.prompt_notes),
     quality: form.quality, overwrite: Boolean(form.overwrite),
     parts: form.parts.map((part) => ({
+      ...(text(part.alias) ? { alias: text(part.alias) } : {}),
       ...(part.id ? { id: part.id } : {}), role: part.role, label: text(part.label), description: text(part.description),
       default: Boolean(part.default),
       sources: orderedSources(part).map((source) => requestSource(source, part, cropOf)),

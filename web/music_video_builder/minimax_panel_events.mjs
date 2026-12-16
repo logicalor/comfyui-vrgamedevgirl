@@ -218,7 +218,7 @@ export function wireMiniMaxPanel({
       syncMiniMaxH3Panel();
       await autoSaveSessionQuiet(`MiniMax H3 ${pipeline} pipeline`);
       toast(pipeline === "refmod"
-        ? "RefMod pipeline on. Every scene now renders from the RefMods picked in the Reference Builder."
+        ? "RefMod pipeline on. Scenes and shots use mapped RefPacks, RefMods and images."
         : "Standard pipeline on. Every scene renders from reference images again.");
     };
   }

@@ -167,6 +167,7 @@ export function createHistory({
       builderStoryboardDefaults: normalizeBuilderStoryboardDefaults(state.builderStoryboardDefaults),
       autoBuildPreparation: normalizeAutoBuildPreparation(state.autoBuildPreparation),
       wizardBetaDraft: state.wizardBetaDraft,
+      storyDevelopment: state.storyDevelopment,
       lyricMapper: normalizeLyricMapper(state.lyricMapper),
       zEnhanceSettings: state.zEnhanceSettings,
       videoModelMode: state.videoModelMode,
@@ -297,6 +298,7 @@ export function createHistory({
     state.builderStoryboardDefaults = normalizeBuilderStoryboardDefaults(data.builderStoryboardDefaults || data.builder_storyboard_defaults || {});
     state.autoBuildPreparation = normalizeAutoBuildPreparation(data.autoBuildPreparation || data.auto_build_preparation || {});
     state.wizardBetaDraft = data.wizardBetaDraft || null;
+    state.storyDevelopment = data.storyDevelopment || null;
     state.lyricMapper = normalizeLyricMapper(data.lyricMapper || data.lyric_mapper || {});
     state.zEnhanceSettings = data.zEnhanceSettings || state.zEnhanceSettings;
     state.videoModelMode = data.videoModelMode || data.video_model_mode || state.videoModelMode || "i2v";

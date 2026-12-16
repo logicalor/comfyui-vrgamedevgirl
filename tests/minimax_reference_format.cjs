@@ -36,6 +36,9 @@ function fixture(audioMode = 'input_audio', pipeline = 'standard', structured = 
     miniMaxH3VideoAssignmentLines: () => [],
     assertMiniMaxH3ReferenceCapacity() {},
     omitLyricsForSegment: () => false, isMiniMaxSingerAssignmentMode: () => false,
+    normalizeLyricCueMapForSegment: segment => segment.lyric_cue_map || [],
+    segmentUsesNoLipSyncPerformance: () => false, normalizeVideoType: value => value,
+    hasTimedVocalCues: () => false,
     escapeRegExp: text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
     parseMiniMaxH3ShotDescriptionPayload: text => [text],
     miniMaxH3OfficialShotBodyFromDescriptions: (segment, descriptions) => `[Shot 1] ${descriptions.join(' ')}`.trim(),
@@ -81,11 +84,12 @@ test('native speech generation requires inline delivery inside dialogue, indepen
 test('a continuous-moment scene opens with the continuity paragraph; free cuts do not', () => {
   const c = fixture();
   c.MINIMAX_H3_CONTINUOUS_CUTS_OPENING = 'All shots follow one continuous performance.';
+  assert.equal(c.miniMaxH3VideoStyleParts(scene).guidance, 'Washed-out color and flannel grit throughout.');
   assert.equal(c.miniMaxH3DetailedOpening(scene),
-    'detailed_description:\nThe target video is in a 1990s grunge music-video style: Washed-out color and flannel grit throughout.\n\n');
+    'detailed_description:\nThe target video is in a 1990s grunge music-video style.\n\n');
   c.miniMaxH3CutPlanForSegment = () => ({ cut_times_seconds: [2], continuous: true });
   assert.equal(c.miniMaxH3DetailedOpening(scene),
-    'detailed_description:\nThe target video is in a 1990s grunge music-video style: Washed-out color and flannel grit throughout. All shots follow one continuous performance.\n\n');
+    'detailed_description:\nThe target video is in a 1990s grunge music-video style. All shots follow one continuous performance.\n\n');
 });
 
 test('the style look is left out where an image sets the look, and custom wording is used as typed', () => {
@@ -374,4 +378,31 @@ test('a RefMod object is used by its character, a prop is part of the set, a cre
   assert.equal(lamp.role, 'prop');
   assert.match(lamp.definition, /It is the floor lamp, part of the set: place it where it naturally belongs/);
   assert.equal(role(1, 'grey wolf'), null, 'a creature is a cast member, not a thing');
+});
+
+test('lip-sync close-up keeps both spoken lines in one validated shot despite cut defaults', async () => {
+  const c = fixture();
+  Object.assign(c, await import('../web/music_video_builder/timed_vocal_shots.mjs'), {
+    miniMaxH3FrameContinuityPromptEnabled: () => false,
+    miniMaxH3CutPlanForSegment: () => ({ cut_times_seconds: [1.927, 3.574, 5.782, 7.709], exact_duration_seconds: 9.636 }),
+  });
+  for (const name of ['miniMaxH3Timecode', 'miniMaxH3PunctuatedCueText', 'miniMaxH3CapitalizeCueText', 'miniMaxH3LipSyncCloseUp']) {
+    vm.runInContext(functionSource(readBuilderModule('minimax_prompt.mjs'), name), c);
+  }
+  const input = { ...scene, start: 0, end: 9.636, performance_mode: 'speaking', lyric_cue_map: [
+    { type: 'vocal', start: 3.774, end: 4.838, text: 'At the beginning' },
+    { type: 'vocal', start: 8.161, end: 9.448, text: 'there was a number.' },
+  ] };
+  const prompt = c.miniMaxH3LipSyncCloseUp(input);
+  assert.match(prompt, /<Subject 1> \(S1\).*<Picture 2>/);
+  assert.match(prompt, /At 00:03\.774, .*speaks <d>\[English\] At the beginning\.<\/d>/);
+  assert.match(prompt, /At 00:08\.161, .*speaks <d>\[English\] There was a number\.<\/d>/);
+  assert.doesNotMatch(prompt, /closed|sings|Shot 2/);
+  assert.throws(() => c.assertValidMiniMaxH3FinalPrompt(prompt.replace('There was a number', 'Wrong'), input), /cue mismatch/);
+  input.performance_mode = 'singing';
+  assert.match(c.miniMaxH3LipSyncCloseUp(input), /sings <d>/);
+  input.lyric_cue_map[1].start = 4;
+  assert.throws(() => c.miniMaxH3LipSyncCloseUp(input), /non-overlapping/);
+  c.items.push({ kind: 'subject', label: 'another' });
+  assert.throws(() => c.miniMaxH3LipSyncCloseUp(input), /one character/);
 });

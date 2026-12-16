@@ -157,13 +157,24 @@ def _ensure_progress_context() -> None:
         instance.last_node_id = "vrgdg_refmod_studio"
 
 
-def _load_video_vae():
+def resolve_vae_name(filename):
     import folder_paths
+
+    names = folder_paths.get_filename_list("vae")
+    if filename in names:
+        return filename
+    matches = [name for name in names if os.path.basename(name) == filename]
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        raise ValueError(f"Multiple copies of {filename} found in models/vae: {', '.join(matches)}")
+    raise FileNotFoundError(f"The MiniMax H3 VAE '{filename}' was not found in models/vae.")
+
+
+def _load_video_vae():
     import nodes
 
-    if VIDEO_VAE_NAME not in folder_paths.get_filename_list("vae"):
-        raise FileNotFoundError(f"The MiniMax H3 video VAE '{VIDEO_VAE_NAME}' was not found in models/vae.")
-    return nodes.VAELoader().load_vae(VIDEO_VAE_NAME)[0]
+    return nodes.VAELoader().load_vae(resolve_vae_name(VIDEO_VAE_NAME))[0]
 
 
 def validate_request(payload: Dict[str, Any]) -> Dict[str, Any]:

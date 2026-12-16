@@ -1,3 +1,4 @@
+import { assetContinuity } from "./asset_sheet.mjs";
 import { storyboardCutFrequencyValue, storyboardCutPlanForDuration } from "../storyboard_builder/scenes.mjs";
 import { makeEditorImageUrl, postJson } from "./comfy_api.mjs";
 import {
@@ -403,7 +404,7 @@ export function createSceneOutput({
         ...refmodSceneCardFields(subject, segment),
         id: subject.id,
         name: subject.name,
-        description: subject.description,
+        description: assetContinuity(subject),
         reference_type: subject.reference_type || "character",
         // Who wears or uses clothing and props here: the scene's own choice, else the card's "Worn by" link.
         wears: String(segment?.scene_item_users?.[subject.id] || subject.wears || ""),
@@ -416,7 +417,7 @@ export function createSceneOutput({
         ...refmodSceneCardFields(locationRef, segment),
         id: locationRef.id,
         name: locationRef.name,
-        description: locationRef.description,
+        description: assetContinuity(locationRef),
         trigger_phrase: locationRef.trigger_phrase || "",
         trigger_position: locationRef.trigger_position || "start",
         image: { ...(locationRef.image || {}) },
@@ -486,6 +487,7 @@ export function createSceneOutput({
           flf_end_state: String(segment.flf_end_state || "").trim(),
           flf_carry_forward: String(segment.flf_carry_forward || "").trim(),
           performance_mode: effectiveVideoPerformanceModeForSegment(segment),
+          vocal_mode_override: String(segment.vocal_mode_override || ""),
           prompt_summary: promptSummary,
           motion_summary: videoNotes,
           lyric_singers: lyricSingers,

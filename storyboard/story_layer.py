@@ -1263,6 +1263,12 @@ def _build_story_layer_scene_beat(payload):
         story_mode=bool(story_context),
         rules_template=_story_mode_beat_rules(payload) if story_context else None,
     )
+    from ..llm.builder_instructions import _effective_builder_instruction
+    vocal_framing = _effective_builder_instruction(payload, "project_vocal_framing", "")
+    if vocal_framing:
+        instruction += ("\n\nPROJECT VOCAL FRAMING GUIDANCE:\n" + vocal_framing
+                        + "\nThis project guidance takes precedence over conflicting shot types and camera-flow defaults; "
+                        "retain the scene action and other compatible directions.")
     from ..llm.builder_runner import _run_builder_text_llm, _runner_supports_json_schema
 
     text, run_info = _run_builder_text_llm(

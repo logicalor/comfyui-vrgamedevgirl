@@ -1,0 +1,149 @@
+{
+  "schema_version": 1,
+  "provider": {
+    "id": "smad",
+    "version": "1.0",
+    "code_revision": "REPLACE_WITH_PINNED_COMMIT",
+    "code_source": "REPLACE_WITH_PINNED_REPOSITORY_AND_COMMIT_URL",
+    "custom_code": {
+      "pinned": true,
+      "reviewed": true,
+      "reviewer": "REPLACE_WITH_REVIEWER_NAME",
+      "reviewed_date": "REPLACE_WITH_YYYY-MM-DD",
+      "source": "REPLACE_WITH_REVIEWED_CODE_SOURCE_AND_COMMIT_URL",
+      "training_data_position": "noncommercial"
+    }
+  },
+  "execution": {
+    "device": "cpu",
+    "python": "/REPLACE/WITH/ISOLATED/VENV/bin/python",
+    "runner_module": "vrgdg_audio_affect_runner.smad",
+    "timeout_seconds": 900
+  },
+  "audio": {
+    "input_sample_rate": 16000,
+    "channels": 1,
+    "window_us": 4000000,
+    "hop_us": 1000000,
+    "min_support_us": 4000000
+  },
+  "artifacts": [
+    {
+      "id": "smad-weights",
+      "role": "weights",
+      "path": "REPLACE/model.safetensors",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    },
+    {
+      "id": "smad-config",
+      "role": "config",
+      "path": "REPLACE/config.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    },
+    {
+      "id": "smad-preprocessor-config",
+      "role": "config",
+      "path": "REPLACE/preprocessor_config.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    },
+    {
+      "id": "smad-modeling-code",
+      "role": "code",
+      "path": "REPLACE/modeling_smad_crnn.py",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    },
+    {
+      "id": "smad-configuration-code",
+      "role": "code",
+      "path": "REPLACE/configuration_smad_crnn.py",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size_bytes": 0,
+      "required": true
+    }
+  ],
+  "taxonomy": {
+    "path": "smad.taxonomy.json",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "license_audit": {
+    "audited": true,
+    "auditor": "REPLACE_WITH_AUDITOR_NAME",
+    "date": "REPLACE_WITH_YYYY-MM-DD",
+    "whole_chain": true,
+    "commercial_use": false,
+    "redistribution": false,
+    "entries": [
+      {
+        "component_id": "smad-weights",
+        "component": "SMAD CRNN checkpoint weights",
+        "kind": "weights",
+        "spdx": "MIT",
+        "source": "https://huggingface.co/duclvQ/smad",
+        "commercial_use": false,
+        "redistribution": true
+      },
+      {
+        "component_id": "smad-config",
+        "component": "SMAD model config",
+        "kind": "config",
+        "spdx": "MIT",
+        "source": "https://huggingface.co/duclvQ/smad",
+        "commercial_use": false,
+        "redistribution": true
+      },
+      {
+        "component_id": "smad-preprocessor-config",
+        "component": "SMAD feature extractor config",
+        "kind": "config",
+        "spdx": "MIT",
+        "source": "https://huggingface.co/duclvQ/smad",
+        "commercial_use": false,
+        "redistribution": true
+      },
+      {
+        "component_id": "smad-modeling-code",
+        "component": "SMAD pinned modelling code",
+        "kind": "code",
+        "spdx": "MIT",
+        "source": "https://huggingface.co/duclvQ/smad",
+        "commercial_use": false,
+        "redistribution": true
+      },
+      {
+        "component_id": "smad-configuration-code",
+        "component": "SMAD pinned configuration code",
+        "kind": "code",
+        "spdx": "MIT",
+        "source": "https://huggingface.co/duclvQ/smad",
+        "commercial_use": false,
+        "redistribution": true
+      },
+      {
+        "component_id": "smad-taxonomy",
+        "component": "SMAD class taxonomy",
+        "kind": "taxonomy",
+        "spdx": "MIT",
+        "source": "https://huggingface.co/duclvQ/smad",
+        "commercial_use": false,
+        "redistribution": true
+      },
+      {
+        "component_id": "musdb18hq-nc",
+        "component": "MUSDB18-HQ singing/accompaniment stems used in training",
+        "kind": "weights",
+        "spdx": "CC-BY-NC-SA-4.0",
+        "source": "https://huggingface.co/datasets/danjacobellis/musdb18HQ",
+        "commercial_use": false,
+        "redistribution": false
+      }
+    ]
+  }
+}

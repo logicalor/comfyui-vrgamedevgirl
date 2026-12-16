@@ -7,10 +7,12 @@ const source = readBuilderSource();
 async function harness({ enabled = true, single = false, audio = 'input_audio', performance = 'singing', performers = [{ id: 'a', name: 'Alice' }, { id: 'b', name: 'Bob' }] } = {}) {
   const policy = await import('../web/music_video_builder/lyric_free_performance.mjs');
   const emotion = await import('../web/music_video_builder/emotion_expression.mjs');
+  const timed = await import('../web/music_video_builder/timed_vocal_shots.mjs');
   const plan = single ? [{ number: 1, time: 0 }] : [{ number: 1, time: 0 }, { number: 2, time: 2, timecode: '00:02.000' }];
   const context = vm.createContext({
     ...policy,
     ...emotion,
+    ...timed,
     state: { omitLyricsFromVideoPrompts: enabled, videoType: performance },
     normalizeVideoType: (v) => v,
     miniMaxH3SettingsForSegment: () => ({ audio_mode: audio }),
@@ -22,6 +24,8 @@ async function harness({ enabled = true, single = false, audio = 'input_audio', 
     selectedPerformerSubjectsForSegment: () => performers,
     miniMaxH3SubjectLabelMapForSegment: () => new Map(),
     miniMaxH3PerformerLabel: (p) => p.id === 'b' ? '<Subject 2>' : '<Subject 1>',
+    miniMaxH3PunctuatedCueText: value => /[.!?]$/.test(value) ? value : `${value}.`,
+    miniMaxH3CapitalizeCueText: value => value.charAt(0).toUpperCase() + value.slice(1),
     flattenLyricForPrompt: (v) => String(v || '').replace(/\s+/g, ' ').trim(),
     storyboardFacialPerformancePreset: () => ({ direction: 'Her eyes water. Her brows lift.' }),
     normalizeMiniMaxH3Mode: (v) => v,
@@ -35,6 +39,100 @@ async function harness({ enabled = true, single = false, audio = 'input_audio', 
   }
   return (segment, descriptions) => context.miniMaxH3OfficialShotBodyFromDescriptions(segment, descriptions, 'text_to_video');
 }
+
+test('shot assembly uses cue overlap instead of distributing lyrics by shot count', async () => {
+  const timed = await import('../web/music_video_builder/timed_vocal_shots.mjs');
+  const plan = [0, 1.927, 3.854, 5.782, 7.709].map((time, index) => ({ number: index + 1, time, timecode: String(time) }));
+  const context = vm.createContext({
+    ...timed, state: { videoType: 'speaking' }, normalizeVideoType: value => value,
+    miniMaxH3CutPlanForSegment: () => ({ exact_duration_seconds: 9.636 }),
+    miniMaxH3OfficialShotPlan: () => plan,
+    normalizeLyricCueMapForSegment: segment => segment.lyric_cue_map,
+    omitLyricsForSegment: () => false, segmentUsesNoLipSyncPerformance: () => false,
+    miniMaxH3SettingsForSegment: () => ({ audio_mode: 'input_audio' }),
+    selectedPerformerSubjectsForSegment: () => [{ id: 'a' }],
+    miniMaxH3SubjectLabelMapForSegment: () => ({}), miniMaxH3PerformerLabel: () => '<Subject 1>',
+    miniMaxH3PunctuatedCueText: value => /[.!?]$/.test(value) ? value : `${value}.`,
+    miniMaxH3CapitalizeCueText: value => value.charAt(0).toUpperCase() + value.slice(1),
+    normalizeMiniMaxH3Mode: value => value, miniMaxH3PostCutShotText: value => value,
+  });
+  vm.runInContext(functionSource(source, 'miniMaxH3OfficialShotBodyFromDescriptions'), context);
+  const scene = { performance_mode: 'speaking', lyric_cue_map: [
+    { type: 'vocal', text: 'At the beginning', vocal_start: 3.82, vocal_end: 4.34 },
+    { type: 'vocal', text: 'there was a number', vocal_start: 8.161, vocal_end: 8.981 },
+  ] };
+  const body = context.miniMaxH3OfficialShotBodyFromDescriptions(scene, plan.map(() => 'Camera holds. She sings <d>[English] false words</d>.'), 'reference_to_video');
+  const shots = body.split(/(?=\[Shot \d+\])/).filter(Boolean);
+  assert.equal(shots.length, 5);
+  assert.doesNotMatch(shots[0] + shots[3], /sings|speaking|<d>/i);
+  assert.match(shots[1], /begins to say/);
+  assert.match(shots[2], /continues speaking/);
+  assert.match(shots[4], /says <d>\[English\] There was a number/);
+  assert.doesNotMatch(body, /false words|sings/);
+});
+
+test('real assembler and validator agree on timed cues, punctuation and cross-cut continuations', async () => {
+  const timed = await import('../web/music_video_builder/timed_vocal_shots.mjs');
+  const plan = [0, 2, 4, 6].map((time, i) => ({ number: i + 1, time, timecode: String(time) }));
+  const context = vm.createContext({
+    ...timed, state: { videoType: 'singing', failOnInvalidPromptFormats: false },
+    normalizeVideoType: value => value,
+    miniMaxH3CutPlanForSegment: () => ({ exact_duration_seconds: 8 }),
+    miniMaxH3OfficialShotPlan: () => plan,
+    normalizeLyricCueMapForSegment: segment => segment.lyric_cue_map,
+    omitLyricsForSegment: () => false, segmentUsesNoLipSyncPerformance: () => false,
+    miniMaxH3SettingsForSegment: () => ({ audio_mode: 'input_audio' }),
+    selectedPerformerSubjectsForSegment: () => [{ id: 'a' }],
+    miniMaxH3SubjectLabelMapForSegment: () => ({}), miniMaxH3PerformerLabel: () => '<Subject 1>',
+    miniMaxH3PunctuatedCueText: value => /[.!?]$/.test(value) ? value : `${value}.`,
+    miniMaxH3CapitalizeCueText: value => value.charAt(0).toUpperCase() + value.slice(1),
+    normalizeMiniMaxH3Mode: value => value, miniMaxH3PostCutShotText: value => value,
+    assertMiniMaxH3ReferenceCapacity: () => {}, miniMaxH3ReferenceCompositionLeak: () => false,
+    stripSingingArticulation: value => value,
+  });
+  for (const name of ['miniMaxH3OfficialShotBodyFromDescriptions', 'assertValidMiniMaxH3FinalPrompt']) {
+    vm.runInContext(functionSource(source, name), context);
+  }
+  const scene = { performance_mode: 'singing', lyric_performance_mode: 'cue_map', lyric_cue_map: [
+    { type: 'vocal', text: 'And in between', vocal_start: 1.204, vocal_end: 3.881 },
+    { type: 'vocal', text: 'a thousand little gods', vocal_start: 4.183, vocal_end: 6.641 },
+  ] };
+  const body = context.miniMaxH3OfficialShotBodyFromDescriptions(scene, plan.map(() => 'Camera holds.'), 'reference_to_video');
+  const prompt = `detailed_description:\n${body}`;
+  assert.match(prompt, /<d>\[English\] And in between\.<\/d>/);
+  assert.match(prompt, /continues singing/);
+  assert.doesNotThrow(() => context.assertValidMiniMaxH3FinalPrompt(prompt, scene, 'reference_to_video'));
+  assert.throws(() => context.assertValidMiniMaxH3FinalPrompt(prompt.replace('And in between.', 'wrong words.'), scene, 'reference_to_video'), /timed lyric cue mismatch/);
+  const contaminated = prompt.replace('[Shot 2]', '[Shot 2] <d>[English] And in between.</d>');
+  assert.throws(() => context.assertValidMiniMaxH3FinalPrompt(contaminated, scene, 'reference_to_video'), /timed lyric cue mismatch/);
+});
+
+test('the Builder cut planner applies vocal-safe timing to supplied-audio speech', async () => {
+  const { protectVocalCuts } = await import('../web/music_video_builder/timed_vocal_shots.mjs');
+  const { storyboardCutPlanForDuration } = await import('../web/storyboard_builder/scenes.mjs');
+  const context = vm.createContext({
+    state: { videoType: 'speaking', builderStoryboardDefaults: { minimax_h3_cut_frequency: 4 } },
+    storyboardCutPlanForDuration, protectVocalCuts,
+    miniMaxH3SettingsForSegment: () => ({ audio_mode: 'input_audio' }),
+    miniMaxH3FrameContinuityPromptEnabled: () => false,
+    isMiniMaxBuiltInSpeakerAssignmentMode: () => false, isMiniMaxSingerAssignmentMode: () => false,
+    normalizeLyricCueMapForSegment: scene => scene.lyric_cue_map,
+    segmentUsesNoLipSyncPerformance: () => false,
+    storyboardCutStyleValue: value => value, miniMaxH3ApplyCutStyle: value => value,
+    miniMaxH3OfficialCutPlanInstruction: plan => `cuts ${plan.cut_times_seconds.join(',')}`,
+  });
+  for (const name of ['miniMaxH3SceneCutPlan', 'miniMaxH3CutPlanForSegment']) {
+    vm.runInContext(functionSource(source, name), context);
+  }
+  const scene = { start: 0, end: 9.636, performance_mode: 'speaking', lyric_cue_map: [
+    { type: 'vocal', vocal_start: 3.82, vocal_end: 4.34 },
+    { type: 'vocal', vocal_start: 8.161, vocal_end: 8.981 },
+  ] };
+  const plan = context.miniMaxH3CutPlanForSegment(scene);
+  assert.deepEqual(Array.from(plan.cut_times_seconds), [1.927, 3.62, 5.782, 7.709]);
+  assert.match(plan.instruction, /3\.62/);
+  assert.equal(plan.shot_count, 5);
+});
 
 const mixed = {
   lyric_text: 'Secret song words', lyric_performance_mode: 'cue_map', facial_performance: 'crying',
